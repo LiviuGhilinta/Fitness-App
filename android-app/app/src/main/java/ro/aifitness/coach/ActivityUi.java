@@ -14,10 +14,6 @@ import android.widget.LinearLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
@@ -38,69 +34,19 @@ public final class ActivityUi {
     private ActivityUi() { }
 
     public static LinearLayout root(Activity activity, String title, String subtitle) {
-        ScrollView scroll = pageScroll(activity);
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
         LinearLayout layout = column(activity);
-        layout.setPadding(dp(activity, 22), dp(activity, 28), dp(activity, 22), dp(activity, 36));
+        layout.setPadding(dp(activity, 22), dp(activity, 24), dp(activity, 22), dp(activity, 32));
         scroll.addView(layout);
         scroll.setBackgroundColor(BG);
-        installPage(activity, scroll);
-
-        TextView brand = text(activity, "AI FITNESS COACH", 12, true);
-        brand.setTextColor(ACCENT);
-        brand.setLetterSpacing(.14f);
-        brand.setPadding(0, 0, 0, dp(activity, 14));
-        layout.addView(brand);
+        activity.setContentView(scroll);
         layout.addView(text(activity, title, 30, true));
         TextView sub = text(activity, subtitle, 15, false);
         sub.setTextColor(MUTED);
-        sub.setLineSpacing(dp(activity, 3), 1f);
-        sub.setPadding(0, dp(activity, 8), 0, dp(activity, 24));
+        sub.setPadding(0, dp(activity, 8), 0, dp(activity, 22));
         layout.addView(sub);
         return layout;
-    }
-
-    static ScrollView pageScroll(Activity activity) {
-        ScrollView scroll = new ScrollView(activity) {
-            @Override protected void onMeasure(int widthSpec, int heightSpec) {
-                int gutter = Math.max(0, (MeasureSpec.getSize(widthSpec) - dp(activity, 720)) / 2);
-                if (getPaddingLeft() != gutter) setPadding(gutter, 0, gutter, 0);
-                super.onMeasure(widthSpec, heightSpec);
-            }
-        };
-        scroll.setFillViewport(true);
-        return scroll;
-    }
-
-    static void installPage(Activity activity, View page) {
-        WindowCompat.setDecorFitsSystemWindows(activity.getWindow(), false);
-        FrameLayout safeArea = new FrameLayout(activity);
-        safeArea.setBackgroundColor(BG);
-        ViewCompat.setOnApplyWindowInsetsListener(safeArea, (view, insets) -> {
-            Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-            return WindowInsetsCompat.CONSUMED;
-        });
-        safeArea.addView(page);
-        activity.setContentView(safeArea);
-    }
-
-    static boolean stackControls(Activity activity) {
-        android.content.res.Configuration config = activity.getResources().getConfiguration();
-        return config.screenWidthDp / Math.max(1f, config.fontScale) < 360;
-    }
-
-    static void arrangeActions(Activity a, LinearLayout actions, View back, View next) {
-        if (stackControls(a)) {
-            actions.setOrientation(LinearLayout.VERTICAL);
-            return;
-        }
-        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, -2, 1);
-        left.setMarginEnd(dp(a, 6));
-        back.setLayoutParams(left);
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -2, 1);
-        right.setMarginStart(dp(a, 6));
-        next.setLayoutParams(right);
     }
 
     public static LinearLayout column(Activity a) {
@@ -260,13 +206,10 @@ public final class ActivityUi {
             body.addView(message);
 
             card.addView(body);
-            ScrollView scroll = pageScroll(a);
-            LinearLayout panel = column(a);
-            panel.setGravity(Gravity.CENTER);
-            panel.setPadding(dp(a, 22), dp(a, 16), dp(a, 22), dp(a, 16));
-            panel.addView(card, new LinearLayout.LayoutParams(-1, -2));
-            scroll.addView(panel);
-            root.addView(scroll);
+            FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+            cardParams.leftMargin = dp(a, 22);
+            cardParams.rightMargin = dp(a, 22);
+            root.addView(card, cardParams);
             showIcon(foodIcons[0]);
         }
 
@@ -324,41 +267,29 @@ public final class ActivityUi {
 
     public static TextInputEditText field(Activity a, LinearLayout parent, String label, String hint, int inputType) {
         TextInputLayout box = new TextInputLayout(a);
-        box.setHintEnabled(true);
         box.setHint(label);
         box.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
         box.setBoxBackgroundColor(SURFACE);
         box.setBoxStrokeColorStateList(new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_focused}, new int[]{android.R.attr.state_hovered}, new int[]{}},
                 new int[]{ACCENT, ACCENT, BORDER}));
+        box.setHintTextColor(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_focused}, new int[]{}},
+                new int[]{ACCENT, MUTED}));
         box.setBoxCornerRadii(dp(a, 16), dp(a, 16), dp(a, 16), dp(a, 16));
         box.setBoxStrokeWidth(dp(a, 1));
         box.setBoxStrokeWidthFocused(dp(a, 2));
         TextInputEditText edit = new TextInputEditText(a);
-        edit.setId(View.generateViewId());
-        // Login and registration assign stable autofill IDs after field() returns.
-        edit.setBackground(null);
-        edit.setSingleLine(inputType != (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE));
         edit.setInputType(inputType);
+        edit.setSingleLine(inputType != (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE));
         edit.setHint(hint);
         edit.setTextColor(TEXT);
         edit.setHintTextColor(MUTED);
         edit.setTextSize(16);
-        edit.setMinHeight(dp(a, 56));
-        edit.setPaddingRelative(dp(a, 16), dp(a, 14), dp(a, 16), dp(a, 14));
-        edit.setContentDescription(label);
-        edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
-        box.setHintTextColor(ColorStateList.valueOf(MUTED));
-        box.addView(edit, new LinearLayout.LayoutParams(-1, -2));
-        if (inputType == (android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)) {
-            edit.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
-            box.setEndIconMode(TextInputLayout.END_ICON_PASSWORD_TOGGLE);
-            box.setEndIconTintList(ColorStateList.valueOf(MUTED));
-            box.setEndIconContentDescription("Arată sau ascunde parola");
-        }
-        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, -2);
-        boxParams.bottomMargin = dp(a, 14);
-        parent.addView(box, boxParams);
+        edit.setPadding(dp(a, 16), dp(a, 15), dp(a, 16), dp(a, 15));
+        box.addView(edit);
+        parent.addView(box, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(space(a, 12));
         return edit;
     }
 
@@ -372,9 +303,7 @@ public final class ActivityUi {
         button.setInsetBottom(0);
         button.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
         button.setTextColor(Color.rgb(15, 15, 15));
-        button.setSingleLine(false);
-        button.setMinHeight(dp(a, 54));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(a, 54));
         p.topMargin = dp(a, 8);
         parent.addView(button, p);
         return button;

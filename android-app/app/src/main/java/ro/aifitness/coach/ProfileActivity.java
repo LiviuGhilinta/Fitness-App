@@ -28,7 +28,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ProfileActivity extends AppCompatActivity {
-    static final String EXTRA_SETUP_ONLY = "setupOnly";
     private static final String[] STEP_TITLES = {"Vârsta ta", "Sex", "Date corporale", "Nivelul de activitate", "Obiectivul tău", "Programul tău", "Echipamentul disponibil", "Preferințe alimentare", "Limitări și alergii"};
     private static final String[] STEP_SUBTITLES = {
             "Ne ajută să estimăm un punct de pornire potrivit.", "Alege opțiunea folosită pentru calculele profilului.",
@@ -45,8 +44,6 @@ public class ProfileActivity extends AppCompatActivity {
     private int minutes = 45;
     private int periodDays = 1;
     private boolean loading = false;
-    private ScrollView scroll;
-    private int displayedStep = -1;
     private FrameLayout pageRoot;
     private LinearLayout shell, content;
     private ActivityUi.GenerationPanel generationPanel;
@@ -54,7 +51,6 @@ public class ProfileActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> preferenceLauncher;
     private JSONObject pendingProfile;
     private boolean editProfileOnly;
-    private boolean setupOnly;
     private LinearProgressIndicator progress;
     private TextView stepCounter, title, subtitle, status;
     private MaterialButton backButton, nextButton;
@@ -65,15 +61,9 @@ public class ProfileActivity extends AppCompatActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         editProfileOnly = getIntent().getBooleanExtra("editProfileOnly", false);
-        setupOnly = getIntent().getBooleanExtra(EXTRA_SETUP_ONLY, false);
         preferenceLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (result.getResultCode() == RESULT_OK && pendingProfile != null) {
-                if (setupOnly) {
-                    setResult(RESULT_OK);
-                    finish();
-                } else {
-                    startPlanGeneration(pendingProfile);
-                }
+                startPlanGeneration(pendingProfile);
             } else {
                 loading = false;
                 status.setText("Completează preferințele alimentare înainte de a genera planul.");
@@ -89,31 +79,8 @@ public class ProfileActivity extends AppCompatActivity {
                 else finish();
             }
         });
-        if (state != null && state.containsKey("profileValues")) {
-            String[] saved = state.getStringArray("profileValues");
-            System.arraycopy(saved, 0, values, 0, values.length);
-            step = state.getInt("step");
-            weightKg = state.getString("weight", "");
-            days = state.getInt("days");
-            minutes = state.getInt("minutes");
-            periodDays = state.getInt("period");
-            if (state.getBoolean("awaitingPreferences")) {
-                try { pendingProfile = profile(); } catch (Exception ignored) { }
-            }
-        } else loadProfile();
         renderStep();
-    }
-
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        saveCurrent();
-        state.putStringArray("profileValues", values.clone());
-        state.putInt("step", step);
-        state.putString("weight", weightKg);
-        state.putInt("days", days);
-        state.putInt("minutes", minutes);
-        state.putInt("period", periodDays);
-        state.putBoolean("awaitingPreferences", pendingProfile != null);
+        loadProfile();
     }
 
     private void buildShell() {
@@ -122,24 +89,24 @@ public class ProfileActivity extends AppCompatActivity {
         shell.setPadding(ActivityUi.dp(this, 22), ActivityUi.dp(this, 18), ActivityUi.dp(this, 22), ActivityUi.dp(this, 12));
         pageRoot = new FrameLayout(this);
         pageRoot.setBackgroundColor(ActivityUi.BG);
-        scroll = ActivityUi.pageScroll(this);
-        scroll.addView(shell);
-        pageRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        pageRoot.addView(shell, new FrameLayout.LayoutParams(-1, -1));
         generationPanel = ActivityUi.generationPanel(this);
         pageRoot.addView(generationPanel.getView(), new FrameLayout.LayoutParams(-1, -1));
-        ActivityUi.installPage(this, pageRoot);
+        setContentView(pageRoot);
 
         LinearLayout top = ActivityUi.row(this);
         TextView back = ActivityUi.text(this, "‹", 34, false);
         back.setTextColor(ActivityUi.TEXT);
         back.setGravity(Gravity.CENTER);
-        back.setMinimumHeight(ActivityUi.dp(this, 48));
-        back.setContentDescription("Înapoi");
-        top.addView(back, new LinearLayout.LayoutParams(ActivityUi.dp(this, 48), -2));
+        top.addView(back, new LinearLayout.LayoutParams(ActivityUi.dp(this, 40), ActivityUi.dp(this, 42)));
         back.setOnClickListener(v -> { if (step > 0) { saveCurrent(); step--; renderStep(); } else finish(); });
         stepCounter = ActivityUi.text(this, "", 13, true);
         stepCounter.setTextColor(ActivityUi.MUTED);
         top.addView(stepCounter, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView tag = ActivityUi.text(this, "FITNESS PROFILE", 10, true);
+        tag.setLetterSpacing(.1f);
+        tag.setTextColor(ActivityUi.MUTED);
+        top.addView(tag);
         shell.addView(top);
 
         progress = new LinearProgressIndicator(this);
@@ -160,8 +127,11 @@ public class ProfileActivity extends AppCompatActivity {
         sp.bottomMargin = ActivityUi.dp(this, 14);
         shell.addView(subtitle, sp);
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
         content = ActivityUi.column(this);
-        shell.addView(content);
+        scroll.addView(content);
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         status = ActivityUi.text(this, "", 13, false);
         status.setTextColor(ActivityUi.MUTED);
@@ -169,23 +139,26 @@ public class ProfileActivity extends AppCompatActivity {
         LinearLayout nav = ActivityUi.row(this);
         backButton = ActivityUi.secondaryButton(this, nav, "Înapoi");
         nextButton = ActivityUi.button(this, nav, "Continuă");
-        ActivityUi.arrangeActions(this, nav, backButton, nextButton);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ActivityUi.dp(this, 54), 1);
+        bp.rightMargin = ActivityUi.dp(this, 8);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, ActivityUi.dp(this, 54), 1);
+        np.leftMargin = ActivityUi.dp(this, 8);
+        nav.removeView(backButton);
+        nav.removeView(nextButton);
+        nav.addView(backButton, bp);
+        nav.addView(nextButton, np);
         shell.addView(nav);
         backButton.setOnClickListener(v -> { if (step > 0) { saveCurrent(); step--; renderStep(); } else finish(); });
         nextButton.setOnClickListener(v -> advance());
     }
 
     private void renderStep() {
-        if (displayedStep != step) scroll.scrollTo(0, 0);
-        displayedStep = step;
         title.setText(STEP_TITLES[step]);
         subtitle.setText(STEP_SUBTITLES[step]);
         stepCounter.setText("PASUL " + (step + 1) + " DIN " + STEP_TITLES.length);
         progress.setProgressCompat((step + 1) * 100 / STEP_TITLES.length, true);
         backButton.setVisibility(step == 0 ? View.INVISIBLE : View.VISIBLE);
-        nextButton.setText(step == STEP_TITLES.length - 1
-                ? (editProfileOnly ? "Salvează profilul" : setupOnly ? "Continuă" : "Generează planul")
-                : "Continuă");
+        nextButton.setText(step == STEP_TITLES.length - 1 ? (editProfileOnly ? "Salvează profilul" : "Generează planul") : "Continuă");
         content.removeAllViews();
         switch (step) {
             case 0 -> renderAge();
@@ -314,9 +287,7 @@ public class ProfileActivity extends AppCompatActivity {
         value.setGravity(Gravity.CENTER);
         value.setTextColor(ActivityUi.ACCENT);
         MaterialButton plus = ActivityUi.secondaryButton(this, control, "+");
-        minus.setPadding(0, 0, 0, 0);
-        plus.setPadding(0, 0, 0, 0);
-        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(ActivityUi.dp(this, 52), -2);
+        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(ActivityUi.dp(this, 58), ActivityUi.dp(this, 46));
         control.removeView(minus); control.removeView(plus);
         control.addView(minus, b);
         control.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
@@ -418,9 +389,7 @@ public class ProfileActivity extends AppCompatActivity {
         nextButton.setEnabled(true);
         backButton.setEnabled(true);
         pendingProfile = profile;
-        status.setText(setupOnly
-                ? "Pasul 2 din 2. Alege preferințele alimentare pentru a-ți configura contul."
-                : "Alege întâi alimentele preferate; apoi construim planul complet.");
+        status.setText("Alege întâi alimentele preferate; apoi construim planul complet.");
         Intent intent = new Intent(this, FoodPreferenceActivity.class);
         intent.putExtra(FoodPreferenceActivity.EXTRA_AFTER_PROFILE, true);
         preferenceLauncher.launch(intent);

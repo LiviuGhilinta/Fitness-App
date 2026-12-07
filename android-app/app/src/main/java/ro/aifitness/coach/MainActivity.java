@@ -15,19 +15,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.lifecycle.ViewModelProvider;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.navigation.NavigationBarView;
-import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.mikepenz.iconics.IconicsDrawable;
 
 import org.json.JSONObject;
@@ -42,26 +38,14 @@ public class MainActivity extends AppCompatActivity {
     private static final int HOME = 1, CAMERA = 2, PROFILE = 3;
     private static final String STATE_TAB = "main.selectedTab";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private Future<?> tabRequest;
-    private int tabVersion;
+    private Future<?> profileRequest;
+    private int profileVersion;
     private FrameLayout content;
     private BottomNavigationView navigation;
     private View dashboard;
     private String dashboardData;
-    private DashboardView.State dashboardState;
-    private WorkoutScheduleModel schedules;
-    private LinearLayout workoutSection;
     private int tab = HOME;
     private boolean resumed;
-    private boolean onboardingCheckInProgress;
-    private boolean onboardingComplete;
-    private ActivityResultLauncher<Intent> profileSetupLauncher;
-    private ActivityResultLauncher<Intent> preferencesSetupLauncher;
-    private ActivityResultLauncher<Intent> cameraLauncher;
-    private CameraCaptureSession cameraSession;
-    private CameraAnalysisClient cameraRequest;
-    private String cameraToken;
-    private boolean cameraResultVisible;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -93,60 +77,10 @@ public class MainActivity extends AppCompatActivity {
         navigation.getMenu().add(0, PROFILE, 2, "Profil").setIcon(navIcon("faw-user", false));
         shell.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
         setContentView(shell);
-        Object retained = getLastCustomNonConfigurationInstance();
-        if (retained instanceof CameraCaptureSession) {
-            cameraSession = (CameraCaptureSession) retained;
-            cameraToken = cameraSession.token;
-        }
-        profileSetupLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-            if (result.getResultCode() == RESULT_OK) {
-                completeSetup();
-            } else {
-                onboardingCheckInProgress = false;
-                checkOnboarding();
-            }
-        });
-        preferencesSetupLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-            if (result.getResultCode() == RESULT_OK) {
-                completeSetup();
-            } else {
-                onboardingCheckInProgress = false;
-                checkOnboarding();
-            }
-        });
-        cameraLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-            Intent data = result.getData();
-            CameraCaptureSession finished = cameraSession;
-            cameraSession = null;
-            byte[] capture = null;
-            if (finished != null) {
-                if (result.getResultCode() == RESULT_OK && data != null && tab == CAMERA
-                        && finished.token.equals(currentToken())) {
-                    capture = finished.take(data.getStringExtra(CameraCaptureSession.EXTRA_ID));
-                }
-                finished.close();
-            }
-            if (capture == null) {
-                returnFromCamera();
-                if (data != null && data.getBooleanExtra(CameraActivity.EXTRA_PERMISSION_DENIED, false)) {
-                    com.google.android.material.snackbar.Snackbar.make(content,
-                            "Permite accesul la cameră din setările aplicației pentru a fotografia.",
-                            com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE)
-                            .setAction("Închide", v -> { }).show();
-                }
-                return;
-            }
-            analyzeCameraCapture(finished.token, capture);
-        });
-        schedules = new ViewModelProvider(this).get(WorkoutScheduleModel.class);
-        workoutSection = ActivityUi.column(this);
-        schedules.state().observe(this, this::showWorkouts);
         if (state != null) tab = state.getInt(STATE_TAB, HOME);
-        if (tab == CAMERA && cameraSession == null) tab = HOME;
         navigation.setSelectedItemId(tab);
         navigation.setOnItemSelectedListener(item -> {
             if (item.getItemId() != tab) {
-                if (tab == CAMERA) clearCamera();
                 tab = item.getItemId();
                 if (resumed) showTab();
             }
@@ -154,12 +88,10 @@ public class MainActivity extends AppCompatActivity {
         });
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                if (!onboardingComplete) return;
                 if (tab != HOME) navigation.setSelectedItemId(HOME);
                 else finish();
             }
         });
-        if (state != null) onboardingComplete = state.getBoolean("onboardingComplete", false);
     }
 
     private Drawable navIcon(String name, boolean camera) {
@@ -178,326 +110,48 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        String current = currentToken();
-        if (current == null) { toLogin(); return; }
-        if (cameraToken != null && !cameraToken.equals(current)) returnFromCamera();
+        try {
+            if (TokenStore.read(this) == null) { toLogin(); return; }
+        } catch (Exception e) { toLogin(); return; }
         resumed = true;
-        if (onboardingComplete) showTab();
-        else checkOnboarding();
-    }
-
-    private String currentToken() {
-        try { return TokenStore.read(this); }
-        catch (java.security.GeneralSecurityException e) { return null; }
-    }
-
-    private void completeSetup() {
-        onboardingComplete = true;
-        navigation.setVisibility(View.VISIBLE);
-        if (resumed) showTab();
-    }
-
-    private void checkOnboarding() {
-        if (!resumed || onboardingCheckInProgress || onboardingComplete) return;
-        onboardingCheckInProgress = true;
-        cancelTabRequest();
-        content.removeAllViews();
-        LinearLayout loading = ActivityUi.column(this);
-        loading.setGravity(Gravity.CENTER);
-        loading.setPadding(dp(24), dp(24), dp(24), dp(24));
-        MaterialCardView card = ActivityUi.card(this);
-        LinearLayout panel = ActivityUi.column(this);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        panel.setPadding(dp(24), dp(28), dp(24), dp(28));
-        CircularProgressIndicator spinner = new CircularProgressIndicator(this);
-        spinner.setIndicatorColor(ActivityUi.ACCENT);
-        spinner.setTrackColor(ActivityUi.SURFACE_RAISED);
-        panel.addView(spinner, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        TextView heading = ActivityUi.text(this, "Pregătim spațiul tău", 23, true);
-        heading.setGravity(Gravity.CENTER);
-        heading.setPadding(0, dp(18), 0, dp(6));
-        panel.addView(heading);
-        TextView message = ActivityUi.text(this, "Verificăm profilul și preferințele.", 15, false);
-        message.setTextColor(ActivityUi.MUTED);
-        message.setGravity(Gravity.CENTER);
-        panel.addView(message);
-        card.addView(panel);
-        loading.addView(card, new LinearLayout.LayoutParams(-1, -2));
-        content.addView(loading);
-        navigation.setVisibility(View.GONE);
-        int requestVersion = tabVersion;
-        io.execute(() -> {
-            try {
-                OnboardingRouter.Step step = OnboardingRouter.next(this);
-                runOnUiThread(() -> {
-                    if (!resumed || isFinishing() || requestVersion != tabVersion) return;
-                    onboardingCheckInProgress = false;
-                    switch (step) {
-                        case PROFILE:
-                            Intent profile = new Intent(this, ProfileActivity.class);
-                            profile.putExtra(ProfileActivity.EXTRA_SETUP_ONLY, true);
-                            profileSetupLauncher.launch(profile);
-                            break;
-                        case PREFERENCES:
-                            Intent preferences = new Intent(this, FoodPreferenceActivity.class);
-                            preferences.putExtra(FoodPreferenceActivity.EXTRA_AFTER_PROFILE, true);
-                            preferencesSetupLauncher.launch(preferences);
-                            break;
-                        case HOME:
-                            completeSetup();
-                            break;
-                    }
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (!resumed || isFinishing() || requestVersion != tabVersion) return;
-                    onboardingCheckInProgress = false;
-                    showOnboardingError(e.getMessage());
-                });
-            }
-        });
-    }
-
-    private void showOnboardingError(String message) {
-        content.removeAllViews();
-        LinearLayout error = ActivityUi.column(this);
-        error.setGravity(Gravity.CENTER_VERTICAL);
-        error.setPadding(dp(24), dp(24), dp(24), dp(24));
-        MaterialCardView card = ActivityUi.card(this);
-        LinearLayout panel = ActivityUi.column(this);
-        panel.setPadding(dp(20), dp(20), dp(20), dp(20));
-        panel.addView(ActivityUi.text(this, "Nu am putut verifica configurarea", 23, true));
-        TextView detail = ActivityUi.text(this,
-                message == null || message.isBlank() ? "Verifică conexiunea și încearcă din nou." : message, 16, false);
-        detail.setTextColor(ActivityUi.MUTED);
-        detail.setPadding(0, dp(10), 0, dp(8));
-        panel.addView(detail);
-        ActivityUi.button(this, panel, "Reîncearcă").setOnClickListener(v -> checkOnboarding());
-        card.addView(panel);
-        error.addView(card, new LinearLayout.LayoutParams(-1, -2));
-        content.addView(error);
+        showTab();
     }
 
     private void showTab() {
-        if (tab == CAMERA && (cameraSession != null || cameraRequest != null || cameraResultVisible)) return;
-        cancelTabRequest();
+        cancelProfileRequest();
         content.removeAllViews();
         if (tab == HOME) {
-            showHome();
+            JSONObject plan = LatestPlanStore.read(this);
+            String data = plan == null ? "" : plan.toString();
+            if (dashboard == null || !data.equals(dashboardData)) {
+                dashboard = DashboardView.create(this, plan);
+                dashboardData = data;
+            }
+            content.addView(dashboard);
         } else if (tab == CAMERA) {
-            launchCamera();
+            LinearLayout body = page("Cameră");
+            MaterialCardView card = ActivityUi.card(this);
+            LinearLayout panel = ActivityUi.column(this);
+            panel.setGravity(Gravity.CENTER);
+            panel.setPadding(dp(18), dp(44), dp(18), dp(44));
+            android.widget.ImageView icon = new android.widget.ImageView(this);
+            icon.setImageDrawable(navIcon("faw-camera", true));
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            panel.addView(icon, dp(54), dp(54));
+            TextView soon = ActivityUi.text(this, "În curând vei putea fotografia masa aici.", 17, false);
+            soon.setGravity(Gravity.CENTER);
+            soon.setPadding(0, dp(18), 0, 0);
+            panel.addView(soon);
+            card.addView(panel);
+            body.addView(card);
         } else {
             showProfile();
         }
     }
 
-    private void launchCamera() {
-        if (cameraSession != null || cameraRequest != null) return;
-        cameraToken = currentToken();
-        if (cameraToken == null) { toLogin(); return; }
-        cameraResultVisible = false;
-        cameraSession = CameraCaptureSession.begin(cameraToken);
-        cameraLauncher.launch(new Intent(this, CameraActivity.class)
-                .putExtra(CameraCaptureSession.EXTRA_ID, cameraSession.id));
-    }
-
-    private void returnFromCamera() {
-        navigation.setSelectedItemId(HOME);
-    }
-
-    private void clearCamera() {
-        if (cameraSession != null) cameraSession.close();
-        if (cameraRequest != null) cameraRequest.cancel();
-        cameraSession = null;
-        cameraRequest = null;
-        cameraToken = null;
-        cameraResultVisible = false;
-    }
-
-    private void analyzeCameraCapture(String token, byte[] capture) {
-        CameraAnalysisClient request = new CameraAnalysisClient();
-        cameraRequest = request;
-        showCameraLoading();
-        new Thread(() -> {
-            CameraAnalysisClient.Estimate estimate = null;
-            Exception failure = null;
-            try {
-                estimate = request.estimate(getApplicationContext(), token, capture);
-            } catch (Exception e) {
-                failure = e;
-            } finally {
-                java.util.Arrays.fill(capture, (byte) 0);
-            }
-            CameraAnalysisClient.Estimate result = estimate;
-            Exception error = failure;
-            runOnUiThread(() -> {
-                if (request != cameraRequest || tab != CAMERA || isFinishing() || isDestroyed()) return;
-                cameraRequest = null;
-                String current = currentToken();
-                if (current == null) { toLogin(); return; }
-                if (!token.equals(current)) { returnFromCamera(); return; }
-                if (error == null) showCameraEstimate(result);
-                else showCameraError(error);
-            });
-        }, "CameraAnalysis").start();
-    }
-
-    private void showCameraLoading() {
-        content.removeAllViews();
-        LinearLayout body = page("Analiză corporală");
-        MaterialCardView card = ActivityUi.card(this);
-        LinearLayout panel = ActivityUi.column(this);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        panel.setPadding(dp(22), dp(28), dp(22), dp(28));
-        CircularProgressIndicator spinner = new CircularProgressIndicator(this);
-        spinner.setIndicatorColor(ActivityUi.ACCENT);
-        spinner.setTrackColor(ActivityUi.SURFACE_RAISED);
-        panel.addView(spinner, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        TextView message = ActivityUi.text(this, "Se analizează fotografia…", 17, true);
-        message.setGravity(Gravity.CENTER);
-        message.setPadding(0, dp(18), 0, dp(6));
-        panel.addView(message);
-        TextView privacy = ActivityUi.text(this, "Imaginea este folosită temporar și nu se salvează în cont.", 14, false);
-        privacy.setTextColor(ActivityUi.MUTED);
-        privacy.setGravity(Gravity.CENTER);
-        panel.addView(privacy);
-        card.addView(panel);
-        body.addView(card);
-    }
-
-    private void showCameraEstimate(CameraAnalysisClient.Estimate estimate) {
-        cameraResultVisible = true;
-        content.removeAllViews();
-        LinearLayout body = page("Analiză corporală");
-        MaterialCardView card = ActivityUi.card(this);
-        LinearLayout panel = ActivityUi.column(this);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        panel.setPadding(dp(22), dp(24), dp(22), dp(24));
-        TextView eyebrow = ActivityUi.text(this, "ESTIMARE ORIENTATIVĂ", 12, true);
-        eyebrow.setTextColor(ActivityUi.ACCENT);
-        eyebrow.setLetterSpacing(.08f);
-        panel.addView(eyebrow);
-        NumberFormat number = NumberFormat.getNumberInstance(Locale.forLanguageTag("ro-RO"));
-        number.setMaximumFractionDigits(1);
-        TextView percentage = ActivityUi.text(this, number.format(estimate.bodyFatPercentage) + "%", 42, true);
-        percentage.setTextColor(ActivityUi.TEXT);
-        percentage.setPadding(0, dp(8), 0, dp(2));
-        panel.addView(percentage);
-        TextView category = ActivityUi.text(this, estimate.category, 20, true);
-        category.setTextColor(ActivityUi.ACCENT);
-        panel.addView(category);
-        String confidence = estimate.confidence < .45 ? "scăzută" : estimate.confidence < .7 ? "moderată" : "ridicată";
-        TextView certainty = ActivityUi.text(this, "Încrederea modelului: " + confidence, 14, false);
-        certainty.setTextColor(ActivityUi.MUTED);
-        certainty.setPadding(0, dp(8), 0, 0);
-        panel.addView(certainty);
-        card.addView(panel);
-        body.addView(card);
-
-        ActivityUi.section(this, body, "DE REȚINUT");
-        for (String limitation : estimate.limitations) {
-            TextView note = ActivityUi.text(this, "•  " + limitation, 14, false);
-            note.setTextColor(ActivityUi.MUTED);
-            note.setLineSpacing(dp(3), 1f);
-            note.setPadding(dp(4), dp(4), dp(4), dp(8));
-            body.addView(note);
-        }
-        ActivityUi.button(this, body, "Fotografiază din nou").setOnClickListener(v -> launchCamera());
-        ActivityUi.secondaryButton(this, body, "Înapoi la Acasă").setOnClickListener(v -> returnFromCamera());
-    }
-
-    private void showCameraError(Exception error) {
-        cameraResultVisible = true;
-        content.removeAllViews();
-        LinearLayout body = page("Analiză corporală");
-        MaterialCardView card = ActivityUi.card(this);
-        LinearLayout panel = ActivityUi.column(this);
-        panel.setPadding(dp(20), dp(20), dp(20), dp(20));
-        boolean retake = error instanceof ApiClient.ApiException && ((ApiClient.ApiException)error).getStatusCode() == 422;
-        panel.addView(ActivityUi.text(this, retake ? "Refă fotografia" : "Analiza nu este disponibilă", 22, true));
-        TextView message = ActivityUi.text(this,
-                error.getMessage() == null ? "Încearcă din nou mai târziu." : error.getMessage(), 15, false);
-        message.setTextColor(ActivityUi.MUTED);
-        message.setPadding(0, dp(10), 0, dp(8));
-        panel.addView(message);
-        ActivityUi.button(this, panel, "Fotografiază din nou").setOnClickListener(v -> launchCamera());
-        ActivityUi.secondaryButton(this, panel, "Înapoi la Acasă").setOnClickListener(v -> returnFromCamera());
-        card.addView(panel);
-        body.addView(card);
-    }
-
-    private void showHome() {
-        String owner = LatestPlanStore.account(this);
-        if (owner == null) { toLogin(); return; }
-        schedules.load(owner, false);
-        JSONObject cached = LatestPlanStore.read(this);
-        renderHome(cached, cached == null ? DashboardView.State.LOADING : DashboardView.State.READY);
-        int version = tabVersion;
-        tabRequest = io.submit(() -> {
-            try {
-                JSONObject plan = LatestPlanStore.refresh(this, owner);
-                onTabResult(version, () -> {
-                    if (owner.equals(LatestPlanStore.account(this))) renderHome(plan, DashboardView.State.READY);
-                });
-            } catch (java.io.IOException e) {
-                onTabResult(version, () -> {
-                    String current = LatestPlanStore.account(this);
-                    if (current == null) toLogin();
-                    else if (owner.equals(current)) renderHome(LatestPlanStore.read(this), DashboardView.State.ERROR);
-                });
-            }
-        });
-    }
-
-    private void renderHome(JSONObject plan, DashboardView.State state) {
-        String data = plan == null ? "" : plan.toString();
-        if (dashboard == null || !data.equals(dashboardData) || state != dashboardState) {
-            content.removeAllViews();
-            dashboard = DashboardView.create(this, plan, state, this::showTab, workoutSection);
-            dashboardData = data;
-            dashboardState = state;
-        }
-        if (dashboard.getParent() == null) content.addView(dashboard);
-    }
-
-    private void showWorkouts(WorkoutScheduleModel.State state) {
-        workoutSection.removeAllViews();
-        if (!state.owner().equals(LatestPlanStore.account(this))) return;
-        JSONObject plan = state.plan();
-        if (plan != null) {
-            org.json.JSONArray weeks = plan.optJSONArray("weeks");
-            for (int i = 0; weeks != null && i < weeks.length(); i++) {
-                JSONObject week = weeks.optJSONObject(i);
-                if (week == null) continue;
-                WorkoutActivity.navigationCard(this, workoutSection, "Săptămâna " + week.optInt("week"),
-                        week.optString("style"), () -> startActivity(new Intent(this, WorkoutActivity.class)
-                                .putExtra("week", week.toString()).putExtra("owner", state.owner())
-                                .putExtra("level", plan.optString("level"))
-                                .putExtra("bmiCategory", plan.optString("bmiCategory"))));
-            }
-        }
-        if (state.loading()) {
-            workoutSection.addView(ActivityUi.text(this, state.generating() ? "Se generează antrenamentele…"
-                    : "Se încarcă programul de antrenament…", 15, false));
-        } else if (state.error() != null) {
-            workoutSection.addView(ActivityUi.text(this, state.error(), 15, false));
-            if (state.missingProfile())
-                ActivityUi.button(this, workoutSection, "Completează profilul").setOnClickListener(v ->
-                        startActivity(new Intent(this, ProfileActivity.class).putExtra("editProfileOnly", true)));
-            else ActivityUi.secondaryButton(this, workoutSection, "Reîncearcă").setOnClickListener(v ->
-                    schedules.load(state.owner(), state.generating()));
-        } else if (plan == null) {
-            workoutSection.addView(ActivityUi.text(this, "Creează un program pe baza profilului tău.", 15, false));
-            ActivityUi.button(this, workoutSection, "Generează antrenamentele").setOnClickListener(v ->
-                    schedules.load(state.owner(), true));
-        } else {
-            ActivityUi.secondaryButton(this, workoutSection, "Generează un program nou").setOnClickListener(v ->
-                    schedules.load(state.owner(), true));
-        }
-    }
-
     private LinearLayout page(String title) {
-        ScrollView scroll = ActivityUi.pageScroll(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         LinearLayout body = ActivityUi.column(this);
         body.setPadding(dp(20), dp(24), dp(20), dp(24));
         TextView heading = ActivityUi.text(this, title, 30, true);
@@ -535,18 +189,18 @@ public class MainActivity extends AppCompatActivity {
             TokenStore.clear(this);
             toLogin();
         });
-        int version = tabVersion;
-        tabRequest = io.submit(() -> {
+        int version = profileVersion;
+        profileRequest = io.submit(() -> {
             try {
                 JSONObject profile = ApiClient.request(this, "/api/profile", "GET", null, true);
-                onTabResult(version, () -> details.setText(profileSummary(profile)));
+                onProfileResult(version, () -> details.setText(profileSummary(profile)));
             } catch (ApiClient.ApiException e) {
-                if (e.getStatusCode() == 401) onTabResult(version, this::toLogin);
+                if (e.getStatusCode() == 401) onProfileResult(version, this::toLogin);
                 else if (e.getStatusCode() == 404)
-                    onTabResult(version, () -> details.setText("Completează profilul pentru a crea primul plan."));
-                else onTabResult(version, () -> profileError(details, summary));
+                    onProfileResult(version, () -> details.setText("Completează profilul pentru a crea primul plan."));
+                else onProfileResult(version, () -> profileError(details, summary));
             } catch (Exception e) {
-                onTabResult(version, () -> profileError(details, summary));
+                onProfileResult(version, () -> profileError(details, summary));
             }
         });
     }
@@ -572,16 +226,16 @@ public class MainActivity extends AppCompatActivity {
         ActivityUi.secondaryButton(this, summary, "Reîncearcă").setOnClickListener(v -> showTab());
     }
 
-    private void onTabResult(int version, Runnable update) {
+    private void onProfileResult(int version, Runnable update) {
         runOnUiThread(() -> {
-            if (resumed && version == tabVersion && !isFinishing()) update.run();
+            if (resumed && tab == PROFILE && version == profileVersion && !isFinishing()) update.run();
         });
     }
 
-    private void cancelTabRequest() {
-        tabVersion++;
-        if (tabRequest != null) tabRequest.cancel(true);
-        tabRequest = null;
+    private void cancelProfileRequest() {
+        profileVersion++;
+        if (profileRequest != null) profileRequest.cancel(true);
+        profileRequest = null;
     }
 
     private void toLogin() {
@@ -593,25 +247,19 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         resumed = false;
-        onboardingCheckInProgress = false;
-        cancelTabRequest();
+        cancelProfileRequest();
         super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt(STATE_TAB, tab);
-        state.putBoolean("onboardingComplete", onboardingComplete);
         super.onSaveInstanceState(state);
     }
 
     @Override protected void onDestroy() {
-        if (isChangingConfigurations()) cameraSession = null; // Transferred by onRetainCustomNonConfigurationInstance.
-        clearCamera();
         io.shutdownNow();
         super.onDestroy();
     }
-
-    @Override public Object onRetainCustomNonConfigurationInstance() { return cameraSession; }
 
     private int dp(int value) { return ActivityUi.dp(this, value); }
 }

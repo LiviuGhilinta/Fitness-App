@@ -21,7 +21,7 @@ public final class TokenStore {
 
     private TokenStore() {}
 
-    public static synchronized void save(Context context, String token) throws GeneralSecurityException {
+    public static void save(Context context, String token) throws GeneralSecurityException {
         if (token == null || token.trim().isEmpty()) {
             throw new IllegalArgumentException("JWT-ul nu poate fi gol.");
         }
@@ -41,7 +41,7 @@ public final class TokenStore {
      * Android Keystore key is unavailable, the stale session is cleared and an
      * exception is raised so the caller can send the user back to login.
      */
-    public static synchronized String read(Context context) throws GeneralSecurityException {
+    public static String read(Context context) throws GeneralSecurityException {
         String stored = preferences(context).getString(TOKEN_KEY, null);
         if (stored == null) {
             return null;
@@ -74,15 +74,7 @@ public final class TokenStore {
         }
     }
 
-    static synchronized void clearIfCurrent(Context context, String token) {
-        try {
-            if (token.equals(read(context))) clear(context);
-        } catch (GeneralSecurityException ignored) {
-            // read() has already cleared the corrupt session.
-        }
-    }
-
-    public static synchronized void clear(Context context) {
+    public static void clear(Context context) {
         preferences(context).edit().remove(TOKEN_KEY).apply();
     }
 

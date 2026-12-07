@@ -96,18 +96,10 @@ public class FoodPreferenceActivity extends AppCompatActivity {
     private boolean loading = true;
     private boolean savedSetReceived = false;
     private boolean afterProfileCompletion = false;
-    private Bundle draftAnswers;
-    private int draftQuestion;
-    private int displayedQuestion = -1;
-    private ScrollView scroll;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         afterProfileCompletion = getIntent().getBooleanExtra(EXTRA_AFTER_PROFILE, false);
-        if (state != null) {
-            draftAnswers = state.getBundle("draftAnswers");
-            draftQuestion = state.getInt("draftQuestion");
-        }
         buildShell();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -120,39 +112,20 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         loadData();
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        if (displayedQuestion >= 0) {
-            Bundle answers = new Bundle();
-            for (Map.Entry<String, Long> entry : selections.entrySet()) {
-                answers.putLong(entry.getKey(), entry.getValue());
-            }
-            state.putBundle("draftAnswers", answers);
-            state.putInt("draftQuestion", currentQuestion);
-        } else if (draftAnswers != null) {
-            state.putBundle("draftAnswers", draftAnswers);
-            state.putInt("draftQuestion", draftQuestion);
-        }
-    }
-
     private void buildShell() {
         pageRoot = new FrameLayout(this);
         pageRoot.setBackgroundColor(ActivityUi.BG);
         shell = ActivityUi.column(this);
         shell.setPadding(ActivityUi.dp(this, 20), ActivityUi.dp(this, 14), ActivityUi.dp(this, 20), ActivityUi.dp(this, 10));
-        scroll = ActivityUi.pageScroll(this);
-        scroll.addView(shell);
-        pageRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-        ActivityUi.installPage(this, pageRoot);
+        pageRoot.addView(shell, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(pageRoot);
 
         LinearLayout top = ActivityUi.row(this);
         TextView back = ActivityUi.text(this, "‹", 34, false);
         back.setGravity(Gravity.CENTER);
-        back.setMinimumHeight(ActivityUi.dp(this, 48));
-        back.setContentDescription("Înapoi");
-        top.addView(back, new LinearLayout.LayoutParams(ActivityUi.dp(this, 48), -2));
+        top.addView(back, new LinearLayout.LayoutParams(ActivityUi.dp(this, 42), ActivityUi.dp(this, 44)));
         back.setOnClickListener(v -> navigateBack());
-        TextView brand = ActivityUi.text(this, "PREFERINȚE ALIMENTARE", 11, true);
+        TextView brand = ActivityUi.text(this, "FOOD PREFERENCES", 11, true);
         brand.setTextColor(ActivityUi.MUTED);
         brand.setLetterSpacing(.1f);
         LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(0, -2, 1);
@@ -184,8 +157,11 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         titleParams.bottomMargin = ActivityUi.dp(this, 8);
         shell.addView(questionText, titleParams);
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
         content = ActivityUi.column(this);
-        shell.addView(content);
+        scroll.addView(content);
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         status = ActivityUi.text(this, "", 13, false);
         status.setTextColor(ActivityUi.MUTED);
@@ -193,7 +169,14 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         LinearLayout footer = ActivityUi.row(this);
         backButton = ActivityUi.secondaryButton(this, footer, "Înapoi");
         nextButton = ActivityUi.button(this, footer, "Continuă");
-        ActivityUi.arrangeActions(this, footer, backButton, nextButton);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ActivityUi.dp(this, 54), 1);
+        bp.rightMargin = ActivityUi.dp(this, 7);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, ActivityUi.dp(this, 54), 1);
+        np.leftMargin = ActivityUi.dp(this, 7);
+        footer.removeView(backButton);
+        footer.removeView(nextButton);
+        footer.addView(backButton, bp);
+        footer.addView(nextButton, np);
         shell.addView(footer);
         backButton.setOnClickListener(v -> navigateBack());
         nextButton.setOnClickListener(v -> advance());
@@ -257,9 +240,6 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         nextButton.setEnabled(true);
         nextButton.setOnClickListener(v -> advance());
         Map<String, Long> compatible = new HashMap<>();
-        if (draftAnswers != null) {
-            for (String id : draftAnswers.keySet()) selections.put(id, draftAnswers.getLong(id));
-        }
         for (FoodPreferenceClient.Question question : questionnaire.questions) {
             Long savedId = selections.get(question.id);
             for (FoodPreferenceClient.FoodOption option : question.options) {
@@ -271,11 +251,7 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         }
         selections.clear();
         selections.putAll(compatible);
-        if (draftAnswers != null) {
-            draftAnswers = null;
-            currentQuestion = Math.min(draftQuestion, questionnaire.questions.size() - 1);
-            renderQuestion();
-        } else if (selections.size() == questionnaire.questions.size()) {
+        if (selections.size() == questionnaire.questions.size()) {
             if (afterProfileCompletion) {
                 completeForProfile();
                 return;
@@ -295,8 +271,6 @@ public class FoodPreferenceActivity extends AppCompatActivity {
     }
 
     private void renderQuestion() {
-        if (displayedQuestion != currentQuestion) scroll.scrollTo(0, 0);
-        displayedQuestion = currentQuestion;
         FoodPreferenceClient.Question q = questionnaire.questions.get(currentQuestion);
         nextButton.setOnClickListener(v -> advance());
         String meal = mealLabel(q.mealSlot);
@@ -340,8 +314,7 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         String displayName = localizedFoodName(option.name);
         card.setContentDescription(displayName + (selected ? ", selectat" : ", atinge pentru a selecta"));
 
-        boolean stacked = ActivityUi.stackControls(this);
-        LinearLayout body = stacked ? ActivityUi.column(this) : ActivityUi.row(this);
+        LinearLayout body = ActivityUi.row(this);
         body.setMinimumHeight(ActivityUi.dp(this, 188));
         body.setPadding(ActivityUi.dp(this, 16), ActivityUi.dp(this, 16), ActivityUi.dp(this, 16), ActivityUi.dp(this, 16));
         MaterialCardView imageBox = ActivityUi.card(this);
@@ -363,8 +336,7 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         }
         imageBox.addView(foodImage, new MaterialCardView.LayoutParams(ActivityUi.dp(this, 76), ActivityUi.dp(this, 76)));
         LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(ActivityUi.dp(this, 76), ActivityUi.dp(this, 76));
-        if (stacked) imageParams.bottomMargin = ActivityUi.dp(this, 10);
-        else imageParams.setMarginEnd(ActivityUi.dp(this, 14));
+        imageParams.rightMargin = ActivityUi.dp(this, 14);
         body.addView(imageBox, imageParams);
 
         LinearLayout details = ActivityUi.column(this);
@@ -386,11 +358,10 @@ public class FoodPreferenceActivity extends AppCompatActivity {
             macros.setPadding(0, ActivityUi.dp(this, 4), 0, 0);
             details.addView(macros);
         }
-        body.addView(details, stacked ? new LinearLayout.LayoutParams(-1, -2)
-                : new LinearLayout.LayoutParams(0, -2, 1));
+        body.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         TextView check = ActivityUi.text(this, selected ? "●" : "○", 20, true);
         check.setTextColor(selected ? ActivityUi.ACCENT : ActivityUi.MUTED);
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(ActivityUi.dp(this, 26), ActivityUi.dp(this, 28));
         cp.leftMargin = ActivityUi.dp(this, 7);
         body.addView(check, cp);
         card.addView(body);
@@ -445,8 +416,6 @@ public class FoodPreferenceActivity extends AppCompatActivity {
     }
 
     private void renderResults() {
-        displayedQuestion = -1;
-        scroll.scrollTo(0, 0);
         loading = false;
         counter.setText("RĂSPUNSURILE TALE");
         section.setText("PREFERINȚE SALVATE");
@@ -456,7 +425,7 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         backButton.setVisibility(View.VISIBLE);
         backButton.setEnabled(true);
         nextButton.setEnabled(true);
-        nextButton.setText(afterProfileCompletion ? "Mergi la Acasă" : "Înapoi la profil");
+        nextButton.setText(afterProfileCompletion ? "Continuă spre plan" : "Înapoi la profil");
         nextButton.setOnClickListener(v -> {
             if (afterProfileCompletion) completeForProfile();
             else finish();
@@ -501,7 +470,7 @@ public class FoodPreferenceActivity extends AppCompatActivity {
         ImageView glyph = iconView(icon, 22);
         heading.addView(glyph, new LinearLayout.LayoutParams(ActivityUi.dp(this, 34), ActivityUi.dp(this, 34)));
         TextView titleView = ActivityUi.text(this, title + " · 10 alegeri", 16, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, -2);
         titleParams.leftMargin = ActivityUi.dp(this, 10);
         heading.addView(titleView, titleParams);
         body.addView(heading);

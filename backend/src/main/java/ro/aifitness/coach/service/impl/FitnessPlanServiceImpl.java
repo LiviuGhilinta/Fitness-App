@@ -6,18 +6,16 @@ import ro.aifitness.coach.service.FitnessPlanService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
-import tools.jackson.databind.ObjectMapper;
 import java.util.*;
 import java.util.function.BiConsumer;
 @Service public class FitnessPlanServiceImpl implements FitnessPlanService{
- private final ObjectMapper json;
  private final FoodRepository foods;private final PlanRepository plans;private final FoodPreferenceSummaryRepository preferences;private final RestClient ollama;private final String model;
- public FitnessPlanServiceImpl(FoodRepository f,PlanRepository p,FoodPreferenceSummaryRepository preferences,ObjectMapper json,@Value("${app.ollama-base-url}")String url,@Value("${app.ollama-model}")String m ){this.json=json;foods=f;plans=p;this.preferences=preferences;model=m;ollama=RestClient.builder().baseUrl(url).build();}
+ public FitnessPlanServiceImpl(FoodRepository f,PlanRepository p,FoodPreferenceSummaryRepository preferences,@Value("${app.ollama-base-url}")String url,@Value("${app.ollama-model}")String m ){foods=f;plans=p;this.preferences=preferences;model=m;ollama=RestClient.builder().baseUrl(url).build();}
  @Override public PlanResponseDto generate(String email,ProfileDto p){return generate(email,p,1,(percent,stage)->{});}
  @Override public PlanResponseDto generate(String email,ProfileDto p,int periodDays,BiConsumer<Integer,String> progress){
   if(periodDays!=1&&periodDays!=7)throw new IllegalArgumentException("periodDays must be 1 or 7");
   progress.accept(5,"CALCULATING_TARGETS");
-  double bmi=ro.aifitness.coach.service.BodyMassIndex.calculate(p.weightKg(),p.heightCm());double bmr=10*p.weightKg()+6.25*p.heightCm()-5*p.age()+(p.sex().equalsIgnoreCase("M")?5:-161);double factor=switch(p.activity()){case "ACTIVE"->1.7;case "SEDENTARY"->1.2;default->1.5;};int kcal=(int)Math.round(bmr*factor+(p.goal().equals("LOSE")?-250:p.goal().equals("MUSCLE")?200:0));
+  double bmi=p.weightKg()/Math.pow(p.heightCm()/100,2);double bmr=10*p.weightKg()+6.25*p.heightCm()-5*p.age()+(p.sex().equalsIgnoreCase("M")?5:-161);double factor=switch(p.activity()){case "ACTIVE"->1.7;case "SEDENTARY"->1.2;default->1.5;};int kcal=(int)Math.round(bmr*factor+(p.goal().equals("LOSE")?-250:p.goal().equals("MUSCLE")?200:0));
   progress.accept(20,"SELECTING_FOODS");
   List<FoodDto> candidates=foods.findCandidates(p.goal(),p.diet(),p.limitations());
   if(candidates.isEmpty())throw new IllegalStateException("No compatible foods were found in the SQLite database.");
@@ -30,18 +28,11 @@ import java.util.function.BiConsumer;
   List<MealDayDto> mealPlan=buildMealPlan(periodDays,kcal,candidates,preferredCategories,MealCatalog.load(foods,p.diet(),p.limitations()));
   List<DailyTotalsDto> dailyTotals=mealPlan.stream().map(d->new DailyTotalsDto(d.day(),d.totals().kcal(),d.totals().proteinG(),d.totals().carbsG(),d.totals().fatG())).toList();
   progress.accept(92,"SAVING_PLAN");
-  PlanEntity entity=new PlanEntity(email,plan,bmi,kcal,p.goal());
-  List<String> notes=new ArrayList<>();if(bmi<18.5)notes.add("IMC sub 18,5: consultă medic/dietetician.");if(bmi>=30)notes.add("IMC peste 30: începe cu efort cu impact redus.");if(p.limitations()!=null&&!p.limitations().isBlank())notes.add("Respectă limitările și oprește exercițiul dacă apare durere.");notes.add("IMC și caloriile zilnice sunt estimări, nu recomandări medicale.");notes.add("Valorile alimentare sunt scalate din datele bazei per 100 g; verifică etichetele produselor pentru alergeni.");
-  PlanResponseDto result=new PlanResponseDto(entity.getId(),round(bmi),ro.aifitness.coach.service.BodyMassIndex.category(bmi),kcal,plan,ai?model:"plan determinist",ai,context,notes,periodDays,mealPlan,dailyTotals);
-  entity.setStructuredPlan(json.writeValueAsString(result));
-  plans.save(entity);
-  return result;
+  boolean historySaved=true;String planId;try{PlanEntity saved=plans.save(new PlanEntity(email,plan,bmi,kcal,p.goal()));planId=saved.getId();}catch(RuntimeException saveError){historySaved=false;planId=UUID.randomUUID().toString();}
+  List<String> notes=new ArrayList<>();if(!historySaved)notes.add("Meniul a fost generat, dar nu a putut fi salvat în istoric. Verifică baza de date a aplicației.");if(bmi<18.5)notes.add("IMC sub 18,5: consultă medic/dietetician.");if(bmi>=30)notes.add("IMC peste 30: începe cu efort cu impact redus.");if(p.limitations()!=null&&!p.limitations().isBlank())notes.add("Respectă limitările și oprește exercițiul dacă apare durere.");notes.add("IMC și caloriile zilnice sunt estimări, nu recomandări medicale.");notes.add("Valorile alimentare sunt scalate din datele bazei per 100 g; verifică etichetele produselor pentru alergeni.");
+  return new PlanResponseDto(planId,round(bmi),bmi<18.5?"Subponderal":bmi<25?"Normoponderal":bmi<30?"Supraponderal":"Obezitate",kcal,plan,ai?model:"plan determinist",ai,context,notes,periodDays,mealPlan,dailyTotals);
  }
- @Override public Optional<PlanResponseDto> latest(String email){
-  return plans.findFirstByUserEmailAndStructuredPlanIsNotNullOrderByCreatedAtDescIdDesc(email)
-      .map(entity -> json.readValue(entity.getStructuredPlan(), PlanResponseDto.class));
- }
- public List<PlanHistoryDto> history(String email){return plans.findTop10ByUserEmailOrderByCreatedAtDesc(email).stream().map(p->new PlanHistoryDto(p.id(),p.goal(),round(p.bmi()),p.estimatedCalories(),p.createdAt())).toList();}
+ public List<PlanHistoryDto> history(String email){return plans.findTop10ByUserEmailOrderByCreatedAtDesc(email).stream().map(p->new PlanHistoryDto(p.getId(),p.getGoal(),round(p.getBmi()),p.getEstimatedCalories(),p.getCreatedAt())).toList();}
  private List<MealDayDto> buildMealPlan(int days,int kcal,List<FoodDto> foods,Map<String,String> preferredCategories, Map<String,List<FoodDto>> catalog) {
   List<String> slots = List.of("BREAKFAST", "LUNCH", "DINNER");
   Map<String,List<FoodDto>> ranked = new HashMap<>();

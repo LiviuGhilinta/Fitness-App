@@ -8,7 +8,6 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.google.android.material.button.MaterialButton;
 import com.google.android.material.textfield.TextInputEditText;
 
 import org.json.JSONObject;
@@ -20,7 +19,6 @@ public class RegisterActivity extends AppCompatActivity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private TextInputEditText name, email, password;
     private TextView status;
-    private MaterialButton registerButton;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -28,18 +26,10 @@ public class RegisterActivity extends AppCompatActivity {
         name = ActivityUi.field(this, l, "Nume afișat", "Prenumele tău", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         email = ActivityUi.field(this, l, "Email", "nume@exemplu.ro", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         password = ActivityUi.field(this, l, "Parolă", "Alege o parolă sigură", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        name.setId(R.id.auth_name);
-        email.setId(R.id.auth_email);
-        password.setId(R.id.auth_password);
-        name.setAutofillHints("personName");
-        email.setAutofillHints("emailAddress");
-        password.setAutofillHints("newPassword");
         status = ActivityUi.text(this, "", 14, false);
         status.setTextColor(ActivityUi.MUTED);
-        status.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         l.addView(status);
-        registerButton = ActivityUi.button(this, l, "Creează contul");
-        registerButton.setOnClickListener(v -> register());
+        ActivityUi.button(this, l, "Creează contul").setOnClickListener(v -> register());
         ActivityUi.secondaryButton(this, l, "Înapoi la autentificare").setOnClickListener(v -> finish());
     }
 
@@ -54,8 +44,7 @@ public class RegisterActivity extends AppCompatActivity {
             body.put("email", email.getText().toString().trim());
             body.put("password", password.getText().toString());
         } catch (Exception e) { return; }
-        registerButton.setEnabled(false);
-        status.setText("Se creează contul…");
+        status.setText("Creez contul…");
         io.execute(() -> {
             try {
                 JSONObject result = ApiClient.request(this, "/api/auth/register", "POST", body, false);
@@ -66,10 +55,7 @@ public class RegisterActivity extends AppCompatActivity {
                     startActivity(i);
                     finish();
                 });
-            } catch (Exception e) { runOnUiThread(() -> {
-                registerButton.setEnabled(true);
-                status.setText(e.getMessage() == null ? "Contul nu a putut fi creat. Încearcă din nou." : e.getMessage());
-            }); }
+            } catch (Exception e) { runOnUiThread(() -> status.setText(e.getMessage())); }
         });
     }
 
