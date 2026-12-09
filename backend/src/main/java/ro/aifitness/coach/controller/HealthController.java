@@ -1,0 +1,2 @@
+package ro.aifitness.coach.controller;import ro.aifitness.coach.repository.FoodRepository;import org.springframework.web.bind.annotation.*;import java.util.Map;
+@RestController @RequestMapping("/api") public class HealthController{private final FoodRepository foods;public HealthController(FoodRepository f){foods=f;}@GetMapping("/health")public Map<String,Object> health(){return Map.of("status","ok","foodsDatabase",foods.isAvailable());}}

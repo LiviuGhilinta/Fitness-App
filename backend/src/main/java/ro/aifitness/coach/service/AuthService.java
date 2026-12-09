@@ -1,0 +1,2 @@
+package ro.aifitness.coach.service;import ro.aifitness.coach.dto.*;
+public interface AuthService{AuthResponse register(RegisterRequest request);AuthResponse login(LoginRequest request);AuthResponse loginOAuth(String email,String name,String provider);}

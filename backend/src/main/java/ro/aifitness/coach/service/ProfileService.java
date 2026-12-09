@@ -1,0 +1,2 @@
+package ro.aifitness.coach.service;import ro.aifitness.coach.dto.ProfileDto;import java.util.Optional;
+public interface ProfileService{ProfileDto save(String email,ProfileDto profile);Optional<ProfileDto> find(String email);}

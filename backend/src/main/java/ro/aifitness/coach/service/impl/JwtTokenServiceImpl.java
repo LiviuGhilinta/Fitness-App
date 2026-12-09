@@ -1,0 +1,6 @@
+package ro.aifitness.coach.service.impl;
+import ro.aifitness.coach.service.JwtTokenService;import org.springframework.beans.factory.annotation.Value;import org.springframework.security.oauth2.jose.jws.MacAlgorithm;import org.springframework.security.oauth2.jwt.*;import org.springframework.stereotype.Service;import javax.crypto.SecretKey;import javax.crypto.spec.SecretKeySpec;import java.nio.charset.StandardCharsets;import java.time.Instant;
+@Service public class JwtTokenServiceImpl implements JwtTokenService{
+ private final JwtEncoder encoder;public JwtTokenServiceImpl(@Value("${app.security.jwt-secret}")String secret){byte[] key=secret.getBytes(StandardCharsets.UTF_8);if(key.length<32)throw new IllegalArgumentException("JWT_SECRET must be at least 32 bytes.");SecretKey k=new SecretKeySpec(key,"HmacSHA256");encoder=new NimbusJwtEncoder(new com.nimbusds.jose.jwk.source.ImmutableSecret<>(k));}
+ public String issue(String email,String name){Instant now=Instant.now();JwtClaimsSet claims=JwtClaimsSet.builder().issuer("ai-fitness-coach").subject(email).issuedAt(now).expiresAt(now.plusSeconds(86400)).claim("name",name).build();JwsHeader h=JwsHeader.with(MacAlgorithm.HS256).build();return encoder.encode(JwtEncoderParameters.from(h,claims)).getTokenValue();}
+}

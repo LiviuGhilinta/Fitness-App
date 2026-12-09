@@ -1,0 +1,20 @@
+<resources>
+    <style name="Theme.Fitness" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#BEF264</item>
+        <item name="colorOnPrimary">#101010</item>
+        <item name="colorSecondary">#BEF264</item>
+        <item name="colorOnSecondary">#101010</item>
+        <item name="colorTertiary">#A3E635</item>
+        <item name="colorSurface">#181818</item>
+        <item name="colorOnSurface">#F5F5F5</item>
+        <item name="android:colorBackground">#0A0A0A</item>
+        <item name="android:windowBackground">#0A0A0A</item>
+        <item name="android:statusBarColor">#0A0A0A</item>
+        <item name="android:navigationBarColor">#0A0A0A</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#BEF264</item>
+    </style>
+</resources>

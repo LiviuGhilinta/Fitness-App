@@ -1,0 +1,10 @@
+**/build/
+**/.gradle/
+backend/target/
+local.properties
+/.metadata/
+Fitness/backend/src/main/java/ro/aifitness/coach/oracleJdk-27/
+backend/src/main/java/ro/aifitness/coach/oracleJdk-27/
+nul
+exercises-dataset-main.zip
+exercises-dataset-main.zip

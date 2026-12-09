@@ -1,0 +1,79 @@
+package ro.aifitness.coach.service.impl;
+import ro.aifitness.coach.dto.*;
+import ro.aifitness.coach.entity.PlanEntity;
+import ro.aifitness.coach.repository.*;
+import ro.aifitness.coach.service.FitnessPlanService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.ObjectMapper;
+import java.util.*;
+import java.util.function.BiConsumer;
+@Service public class FitnessPlanServiceImpl implements FitnessPlanService{
+ private final ObjectMapper json;
+ private final FoodRepository foods;private final PlanRepository plans;private final FoodPreferenceSummaryRepository preferences;private final RestClient ollama;private final String model;
+ public FitnessPlanServiceImpl(FoodRepository f,PlanRepository p,FoodPreferenceSummaryRepository preferences,ObjectMapper json,@Value("${app.ollama-base-url}")String url,@Value("${app.ollama-model}")String m ){this.json=json;foods=f;plans=p;this.preferences=preferences;model=m;ollama=RestClient.builder().baseUrl(url).build();}
+ @Override public PlanResponseDto generate(String email,ProfileDto p){return generate(email,p,1,(percent,stage)->{});}
+ @Override public PlanResponseDto generate(String email,ProfileDto p,int periodDays,BiConsumer<Integer,String> progress){
+  if(periodDays!=1&&periodDays!=7)throw new IllegalArgumentException("periodDays must be 1 or 7");
+  progress.accept(5,"CALCULATING_TARGETS");
+  double bmi=ro.aifitness.coach.service.BodyMassIndex.calculate(p.weightKg(),p.heightCm());double bmr=10*p.weightKg()+6.25*p.heightCm()-5*p.age()+(p.sex().equalsIgnoreCase("M")?5:-161);double factor=switch(p.activity()){case "ACTIVE"->1.7;case "SEDENTARY"->1.2;default->1.5;};int kcal=(int)Math.round(bmr*factor+(p.goal().equals("LOSE")?-250:p.goal().equals("MUSCLE")?200:0));
+  progress.accept(20,"SELECTING_FOODS");
+  List<FoodDto> candidates=foods.findCandidates(p.goal(),p.diet(),p.limitations());
+  if(candidates.isEmpty())throw new IllegalStateException("No compatible foods were found in the SQLite database.");
+  List<FoodDto> context=candidates.stream().limit(12).toList();
+  Map<String,String> preferredCategories=new HashMap<>();
+  preferences.findByUserEmail(email).ifPresent(saved->{if(saved.getBreakfastCategory()!=null)preferredCategories.put("BREAKFAST",saved.getBreakfastCategory());if(saved.getLunchCategory()!=null)preferredCategories.put("LUNCH",saved.getLunchCategory());if(saved.getDinnerCategory()!=null)preferredCategories.put("DINNER",saved.getDinnerCategory());});
+  progress.accept(40,"GENERATING_GUIDANCE");
+  String answer=ask(p,bmi,kcal);boolean ai=answer!=null&&safe(answer,p);String plan=ai?answer:fallback(p,kcal);
+  progress.accept(68,"BUILDING_MEAL_PLAN");
+  List<MealDayDto> mealPlan=buildMealPlan(periodDays,kcal,candidates,preferredCategories,MealCatalog.load(foods,p.diet(),p.limitations()));
+  List<DailyTotalsDto> dailyTotals=mealPlan.stream().map(d->new DailyTotalsDto(d.day(),d.totals().kcal(),d.totals().proteinG(),d.totals().carbsG(),d.totals().fatG())).toList();
+  progress.accept(92,"SAVING_PLAN");
+  PlanEntity entity=new PlanEntity(email,plan,bmi,kcal,p.goal());
+  List<String> notes=new ArrayList<>();if(bmi<18.5)notes.add("IMC sub 18,5: consultă medic/dietetician.");if(bmi>=30)notes.add("IMC peste 30: începe cu efort cu impact redus.");if(p.limitations()!=null&&!p.limitations().isBlank())notes.add("Respectă limitările și oprește exercițiul dacă apare durere.");notes.add("IMC și caloriile zilnice sunt estimări, nu recomandări medicale.");notes.add("Valorile alimentare sunt scalate din datele bazei per 100 g; verifică etichetele produselor pentru alergeni.");
+  PlanResponseDto result=new PlanResponseDto(entity.getId(),round(bmi),ro.aifitness.coach.service.BodyMassIndex.category(bmi),kcal,plan,ai?model:"plan determinist",ai,context,notes,periodDays,mealPlan,dailyTotals);
+  entity.setStructuredPlan(json.writeValueAsString(result));
+  plans.save(entity);
+  return result;
+ }
+ @Override public Optional<PlanResponseDto> latest(String email){
+  return plans.findFirstByUserEmailAndStructuredPlanIsNotNullOrderByCreatedAtDescIdDesc(email)
+      .map(entity -> json.readValue(entity.getStructuredPlan(), PlanResponseDto.class));
+ }
+ public List<PlanHistoryDto> history(String email){return plans.findTop10ByUserEmailOrderByCreatedAtDesc(email).stream().map(p->new PlanHistoryDto(p.id(),p.goal(),round(p.bmi()),p.estimatedCalories(),p.createdAt())).toList();}
+ private List<MealDayDto> buildMealPlan(int days,int kcal,List<FoodDto> foods,Map<String,String> preferredCategories, Map<String,List<FoodDto>> catalog) {
+  List<String> slots = List.of("BREAKFAST", "LUNCH", "DINNER");
+  Map<String,List<FoodDto>> ranked = new HashMap<>();
+  for (String slot : slots) {
+   String preferred = preferredCategories.get(slot);
+   var dishes = catalog.get(slot).stream()
+       .sorted(Comparator.comparingInt(dish -> dish.category().equals(preferred) ? 0 : 1)).toList();
+   if (dishes.isEmpty()) throw new IllegalStateException("Lipsesc preparate compatibile pentru " + slot);
+   ranked.put(slot, dishes);
+  }
+  var snacks = foods.stream().filter(f -> has(Objects.toString(f.category(),"").toLowerCase(Locale.ROOT),"fruit","nut","dairy","vegetable")).toList();
+  if (snacks.isEmpty()) snacks = foods;
+  double[] shares = {0.25, 0.35, 0.30};
+  List<MealDayDto> result = new ArrayList<>();
+  for (int index = 0; index < days; index++) {
+   List<MealDto> meals = new ArrayList<>();
+   for (int i = 0; i < slots.size(); i++) {
+    String slot = slots.get(i);
+    var options = ranked.get(slot);
+    var item = portion(options.get(index % options.size()), kcal * shares[i], 1, 150, 750);
+    meals.add(new MealDto(slot, List.of(item), item.nutrients()));
+   }
+   var snack = portion(snacks.get((index * 3 + 3) % snacks.size()), kcal * 0.10, 1, 50, 350);
+   meals.add(new MealDto("SNACK", List.of(snack), snack.nutrients()));
+   result.add(new MealDayDto(index + 1, null, List.copyOf(meals), sum(meals.stream().map(MealDto::totals).toList())));
+  }
+  return List.copyOf(result);
+ }
+ private MealItemDto portion(FoodDto f,double targetKcal,double allocation,double minGrams,double maxGrams){double grams=f.kcal()>0?targetKcal*allocation*100.0/f.kcal():100.0;grams=Math.max(minGrams,Math.min(maxGrams,grams));grams=Math.round(grams/5.0)*5.0;double ratio=grams/100.0;return new MealItemDto(f.foodId(),f.name(),grams,null,new NutrientsDto(round(f.kcal()*ratio),round(f.proteinG()*ratio),round(f.carbsG()*ratio),round(f.fatG()*ratio)));}
+ private NutrientsDto sum(List<NutrientsDto> values){return new NutrientsDto(round(values.stream().mapToDouble(NutrientsDto::kcal).sum()),round(values.stream().mapToDouble(NutrientsDto::proteinG).sum()),round(values.stream().mapToDouble(NutrientsDto::carbsG).sum()),round(values.stream().mapToDouble(NutrientsDto::fatG).sum()));}
+ private String ask(ProfileDto p,double bmi,int kcal){try{String prompt="Răspunde în română cu o explicație scurtă și recomandări de exerciții (seturi, repetări, pauze) pentru profilul de fitness de mai jos. Nu genera mese, alimente sau valori nutritive. Nu înlocui sfatul medical. Profil: "+p+"; IMC estimat "+round(bmi)+"; reper caloric estimativ "+kcal+" kcal/zi.";Map<?,?> r=ollama.post().uri("/api/generate").body(Map.of("model",model,"prompt",prompt,"stream",false,"options",Map.of("temperature",0.3))).retrieve().body(Map.class);Object value=r==null?null:r.get("response");String a=Objects.toString(value,"").trim();return a.isBlank()?null:a;}catch(Exception e){return null;}}
+ private boolean safe(String a,ProfileDto p){String s=a.toLowerCase(Locale.ROOT),l=Objects.toString(p.limitations(),"").toLowerCase(Locale.ROOT);if(l.contains("genunch")&&has(s,"genuflex","squat","jump","săritur","burpee"))return false;if((l.contains("spate")||l.contains("lombar"))&&has(s,"deadlift","îndrept"))return false;if((p.diet().equals("VEGAN")||p.diet().equals("VEGETARIAN"))&&has(s,"pui","vită","porc","pește","somon"))return false;if(p.diet().equals("VEGAN")&&has(s,"ou","lapte","brânză","iaurt"))return false;return true;}
+ private String fallback(ProfileDto p,int kcal){String ex=p.equipment().equals("GYM")?"presă la piept, ramat la cablu":p.equipment().equals("HOME_DUMBBELLS")?"împins cu gantere, ramat":"flotări la perete, ridicări de pe scaun";String l=Objects.toString(p.limitations(),"").toLowerCase(Locale.ROOT);if(l.contains("genunch"))ex="împins la perete și mișcări fără durere";if(l.contains("spate")||l.contains("lombar"))ex="mers ușor și exerciții fără flexia trunchiului";return "Recomandări orientative de antrenament: "+p.daysPerWeek()+" sesiuni × "+p.minutesPerSession()+" min/săptămână. Încălzire 5 min; 2–3 serii × 8–12 repetări: "+ex+"; pauză 60–90 sec. Oprește-te la durere. Reper estimativ "+kcal+" kcal/zi.";}
+ private boolean has(String s,String...w){for(String x:w)if(s.contains(x))return true;return false;}private double round(double n){return Math.round(n*10)/10.0;}
+}

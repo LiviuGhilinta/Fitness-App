@@ -1,0 +1,2 @@
+package ro.aifitness.coach.service;import ro.aifitness.coach.dto.*;import java.util.List;
+public interface FitnessPlanService{java.util.Optional<PlanResponseDto> latest(String email);PlanResponseDto generate(String email,ProfileDto profile);PlanResponseDto generate(String email,ProfileDto profile,int periodDays,java.util.function.BiConsumer<Integer,String> progress);List<PlanHistoryDto> history(String email);}

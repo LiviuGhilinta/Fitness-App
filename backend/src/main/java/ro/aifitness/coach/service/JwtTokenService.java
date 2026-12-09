@@ -1,0 +1,1 @@
+package ro.aifitness.coach.service;public interface JwtTokenService{String issue(String email,String name);}
