@@ -1,0 +1,12 @@
+[
+  {
+    "id": "1769",
+    "body_part": "upper arms",
+    "equipment": "body weight",
+    "target": "biceps",
+    "instructions": {"en": "Lie on your side; curl the upper arm."},
+    "image": "images/test-1769.jpg",
+    "gif_url": "videos/test-1769.gif",
+    "attribution": "Synthetic test fixture"
+  }
+]

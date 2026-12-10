@@ -21,6 +21,7 @@ import java.text.NumberFormat;
 import java.util.Locale;
 
 final class DashboardView {
+    enum State { LOADING, READY, ERROR }
     private final MainActivity activity;
     private final NumberFormat numbers = NumberFormat.getNumberInstance(Locale.forLanguageTag("ro-RO"));
 
@@ -29,13 +30,12 @@ final class DashboardView {
         numbers.setMaximumFractionDigits(1);
     }
 
-    static View create(MainActivity activity, JSONObject plan) {
-        return new DashboardView(activity).build(plan);
+    static View create(MainActivity activity, JSONObject plan, State state, Runnable retry, LinearLayout workouts) {
+        return new DashboardView(activity).build(plan, state, retry, workouts);
     }
 
-    private View build(JSONObject plan) {
-        ScrollView scroll = new ScrollView(activity);
-        scroll.setFillViewport(true);
+    private View build(JSONObject plan, State state, Runnable retry, LinearLayout workouts) {
+        ScrollView scroll = ActivityUi.pageScroll(activity);
         scroll.setBackgroundColor(ActivityUi.BG);
         LinearLayout page = ActivityUi.column(activity);
         page.setPadding(0, dp(22), 0, dp(28));
@@ -62,27 +62,37 @@ final class DashboardView {
                 }
             }
         }
+        equalizeFoodCardHeights(meals);
         LinearLayout actions = ActivityUi.column(activity);
         inset(page, actions);
         if (meals.getChildCount() == 0) {
             ((View) meals.getParent()).setVisibility(View.GONE);
-            TextView empty = label("Generează primul plan pentru a vedea aici mesele și porțiile tale.", 15, false, ActivityUi.MUTED);
-            actions.addView(empty);
-            ActivityUi.button(activity, actions, "Creează planul").setOnClickListener(v ->
-                    activity.startActivity(new Intent(activity, ProfileActivity.class)));
+            if (state == State.LOADING) {
+                actions.addView(label("Se încarcă ultimul plan…", 15, false, ActivityUi.MUTED));
+            } else if (state == State.READY) {
+                actions.addView(label("Nu există un plan cu detalii despre mese. Poți consulta rezumatele disponibile în istoric.", 15, false, ActivityUi.MUTED));
+                ActivityUi.secondaryButton(activity, actions, "Istoric planuri").setOnClickListener(v ->
+                        activity.startActivity(new Intent(activity, HistoryActivity.class)));
+                ActivityUi.button(activity, actions, "Creează planul").setOnClickListener(v ->
+                        activity.startActivity(new Intent(activity, ProfileActivity.class)));
+            }
         } else {
             ActivityUi.secondaryButton(activity, actions, "Deschide planul complet").setOnClickListener(v ->
                     activity.startActivity(new Intent(activity, PlanActivity.class).putExtra("plan", plan.toString())));
+        }
+        if (state == State.ERROR) {
+            String message = plan == null ? "Ultimul plan nu a putut fi încărcat."
+                    : "Se afișează copia locală. Actualizarea planului a eșuat.";
+            actions.addView(label(message, 15, false, ActivityUi.MUTED));
+            ActivityUi.secondaryButton(activity, actions, "Reîncearcă").setOnClickListener(v -> retry.run());
         }
 
         ActivityUi.secondaryButton(activity, actions, "Preferințe alimentare").setOnClickListener(v ->
                 activity.startActivity(new Intent(activity, FoodPreferenceActivity.class)));
 
         header(page, "Antrenamente");
-        LinearLayout workouts = shelf(page);
-        workoutCard(workouts, "Forță", "faw-dumbbell");
-        workoutCard(workouts, "Cardio", "faw-running");
-        workoutCard(workouts, "Mobilitate", "faw-walking");
+        if (workouts.getParent() != null) ((LinearLayout) workouts.getParent()).removeView(workouts);
+        inset(page, workouts);
         return scroll;
     }
 
@@ -142,22 +152,22 @@ final class DashboardView {
         addCard(shelf, card, 266);
     }
 
-    private void workoutCard(LinearLayout shelf, String title, String icon) {
-        MaterialCardView card = ActivityUi.card(activity);
-        LinearLayout body = ActivityUi.column(activity);
-        body.setPadding(dp(16), dp(16), dp(16), dp(18));
-        LinearLayout top = ActivityUi.row(activity);
-        top.addView(glyph(icon, 22, ActivityUi.MUTED), new LinearLayout.LayoutParams(dp(26), dp(28)));
-        TextView soon = label("SOON", 12, true, ActivityUi.MUTED);
-        soon.setLetterSpacing(.08f);
-        soon.setGravity(Gravity.END);
-        top.addView(soon, new LinearLayout.LayoutParams(0, -2, 1));
-        body.addView(top);
-        TextView name = label(title, 18, true, ActivityUi.TEXT);
-        name.setPadding(0, dp(18), 0, 0);
-        body.addView(name);
-        card.addView(body);
-        addCard(shelf, card, 176);
+    private void equalizeFoodCardHeights(LinearLayout shelf) {
+        shelf.post(() -> {
+            int height = 0;
+            for (int i = 0; i < shelf.getChildCount(); i++) {
+                height = Math.max(height, shelf.getChildAt(i).getMeasuredHeight());
+            }
+            if (height == 0) return;
+            for (int i = 0; i < shelf.getChildCount(); i++) {
+                View card = shelf.getChildAt(i);
+                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) card.getLayoutParams();
+                if (params.height != height) {
+                    params.height = height;
+                    card.setLayoutParams(params);
+                }
+            }
+        });
     }
 
     private LinearLayout shelf(LinearLayout page) {

@@ -49,7 +49,12 @@ public final class PlanGenerationClient {
         Context appContext = context.getApplicationContext();
         JSONObject requestBody = copyWithPeriod(profile, periodDays);
         Call call = new Call();
-        call.future = IO.submit(() -> runJob(appContext, requestBody, listener, call));
+        try {
+            String token = ApiClient.sessionToken(appContext);
+            call.future = IO.submit(() -> runJob(appContext, token, requestBody, listener, call));
+        } catch (ApiClient.ApiException e) {
+            notifyError(call, listener, e.getMessage());
+        }
         return call;
     }
 
@@ -72,12 +77,13 @@ public final class PlanGenerationClient {
         return body;
     }
 
-    private static void runJob(Context context, JSONObject requestBody, Listener listener, Call call) {
+    private static void runJob(Context context, String token, JSONObject requestBody, Listener listener, Call call) {
         long startedAt = System.currentTimeMillis();
         try {
-            String planOwner = LatestPlanStore.account(context);
-            JSONObject accepted = ApiClient.request(
-                    context, "/api/plans/jobs", "POST", requestBody, true);
+            String planOwner = LatestPlanStore.account(token);
+            JSONObject accepted = ApiClient.send(
+                    context, "/api/plans/jobs", "POST", requestBody, token);
+            if (accepted == null) throw new IOException("Backendul nu a returnat cererea de generare.");
             String jobId = accepted.optString("jobId", "");
             if (jobId.trim().isEmpty() || !jobId.matches("[A-Za-z0-9._-]+")) {
                 throw new IOException("Backendul a creat o cerere fara un identificator valid.");
@@ -114,8 +120,9 @@ public final class PlanGenerationClient {
                 if (call.isCancelled()) {
                     return;
                 }
-                accepted = ApiClient.request(
-                        context, "/api/plans/jobs/" + jobId, "GET", null, true);
+                accepted = ApiClient.send(
+                        context, "/api/plans/jobs/" + jobId, "GET", null, token);
+                if (accepted == null) throw new IOException("Backendul nu a returnat starea generării.");
                 notifyProgress(call, listener, accepted);
             }
         } catch (InterruptedException e) {

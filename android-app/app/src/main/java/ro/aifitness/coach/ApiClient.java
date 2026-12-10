@@ -14,7 +14,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 public final class ApiClient {
-    public static final String BASE = "http://10.0.2.2:8080";
+    public static final String BASE = BuildConfig.API_BASE_URL;
     private static final int CONNECT_TIMEOUT_MS = 8_000;
     private static final int DEFAULT_READ_TIMEOUT_MS = 25_000;
     private static final int PLAN_READ_TIMEOUT_MS = 180_000;
@@ -34,30 +34,27 @@ public final class ApiClient {
             JSONObject body,
             boolean authenticated
     ) throws IOException {
+        String token = authenticated ? sessionToken(context) : null;
+        JSONObject result = send(context, path, method, body, token);
+        return result == null ? new JSONObject() : result;
+    }
+
+    static String sessionToken(Context context) throws ApiException {
+        try {
+            String token = TokenStore.read(context);
+            if (token != null && !token.trim().isEmpty()) return token;
+        } catch (java.security.GeneralSecurityException ignored) {
+            // TokenStore clears a session it cannot decrypt.
+        }
+        throw new ApiException(401, "Sesiune expirată. Autentifică-te din nou.");
+    }
+
+    // Bind all requests in an operation to the session that started it.
+    static JSONObject send(Context context, String path, String method, JSONObject body, String token)
+            throws IOException {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(BASE + path).openConnection();
-            connection.setRequestMethod(method);
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(path.startsWith("/api/plans/generate")
-                    ? PLAN_READ_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS);
-            connection.setUseCaches(false);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "application/json");
-
-            if (authenticated) {
-                final String token;
-                try {
-                    token = TokenStore.read(context);
-                } catch (Exception e) {
-                    TokenStore.clear(context);
-                    throw new IOException("Sesiunea salvată nu mai este validă. Autentifică-te din nou.", e);
-                }
-                if (token == null || token.trim().isEmpty()) {
-                    throw new ApiException(401, "Sesiune expirată. Autentifică-te din nou.");
-                }
-                connection.setRequestProperty("Authorization", "Bearer " + token);
-            }
+            connection = open(path, method, token, "application/json");
 
             if (body != null) {
                 connection.setDoOutput(true);
@@ -69,17 +66,9 @@ public final class ApiClient {
                 }
             }
 
-            int status = connection.getResponseCode();
-            InputStream responseStream = status >= 200 && status < 400
-                    ? connection.getInputStream() : connection.getErrorStream();
-            String responseText = readText(responseStream);
-
-            if (status < 200 || status >= 300) {
-                if (authenticated && status == HttpURLConnection.HTTP_UNAUTHORIZED) {
-                    TokenStore.clear(context);
-                }
-                throw new ApiException(status, messageFor(responseText, status));
-            }
+            int status = checkStatus(context, connection, token);
+            if (status == HttpURLConnection.HTTP_NO_CONTENT) return null;
+            String responseText = readText(connection.getInputStream());
             if (responseText.trim().isEmpty()) {
                 return new JSONObject();
             }
@@ -89,7 +78,7 @@ public final class ApiClient {
                 throw new IOException("Serverul a returnat un răspuns JSON invalid.", e);
             }
         } catch (SocketTimeoutException e) {
-            String message = path.startsWith("/api/plans/generate")
+            String message = isGeneration(path)
                     ? "Generarea planului a durat prea mult. Încearcă din nou."
                     : "Serverul nu a răspuns la timp. Încearcă din nou.";
             throw new IOException(message, e);
@@ -99,6 +88,57 @@ public final class ApiClient {
             if (connection != null) {
                 connection.disconnect();
             }
+        }
+    }
+
+    private static HttpURLConnection open(String path, String method, String token, String accept)
+            throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(BASE + path).openConnection();
+        connection.setRequestMethod(method);
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(isGeneration(path)
+                ? PLAN_READ_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS);
+        connection.setUseCaches(false);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("Accept", accept);
+        if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
+        return connection;
+    }
+
+    private static boolean isGeneration(String path) {
+        return path.startsWith("/api/plans/generate") || path.equals("/api/workouts/generate");
+    }
+
+    private static int checkStatus(Context context, HttpURLConnection connection, String token)
+            throws IOException {
+        int status = connection.getResponseCode();
+        if (status >= 200 && status < 300) return status;
+        if (status == HttpURLConnection.HTTP_UNAUTHORIZED && token != null) {
+            TokenStore.clearIfCurrent(context, token);
+        }
+        throw new ApiException(status, messageFor(readText(connection.getErrorStream()), status));
+    }
+
+    static byte[] image(Context context, String path) throws IOException {
+        String token = sessionToken(context);
+        HttpURLConnection connection = open(path, "GET", token, "image/jpeg, image/gif");
+        try {
+            checkStatus(context, connection, token);
+            try (InputStream input = connection.getInputStream();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (output.size() + count > 2 * 1024 * 1024) {
+                        throw new IOException("Fișierul media este prea mare.");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                if (output.size() == 0) throw new IOException("Fișierul media este gol.");
+                return output.toByteArray();
+            }
+        } finally {
+            connection.disconnect();
         }
     }
 

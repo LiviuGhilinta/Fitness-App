@@ -10,6 +10,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.CheckBox;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.activity.OnBackPressedCallback;
@@ -28,6 +29,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ProfileActivity extends AppCompatActivity {
+    static final String EXTRA_SETUP_ONLY = "setupOnly";
+    static final String EXTRA_GENERATE_ONLY = "generateOnly";
     private static final String[] STEP_TITLES = {"Vârsta ta", "Sex", "Date corporale", "Nivelul de activitate", "Obiectivul tău", "Programul tău", "Echipamentul disponibil", "Preferințe alimentare", "Limitări și alergii"};
     private static final String[] STEP_SUBTITLES = {
             "Ne ajută să estimăm un punct de pornire potrivit.", "Alege opțiunea folosită pentru calculele profilului.",
@@ -44,6 +47,8 @@ public class ProfileActivity extends AppCompatActivity {
     private int minutes = 45;
     private int periodDays = 1;
     private boolean loading = false;
+    private ScrollView scroll;
+    private int displayedStep = -1;
     private FrameLayout pageRoot;
     private LinearLayout shell, content;
     private ActivityUi.GenerationPanel generationPanel;
@@ -51,16 +56,24 @@ public class ProfileActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> preferenceLauncher;
     private JSONObject pendingProfile;
     private boolean editProfileOnly;
+    private boolean setupOnly;
+    private boolean generateOnly;
     private LinearProgressIndicator progress;
     private TextView stepCounter, title, subtitle, status;
     private MaterialButton backButton, nextButton;
     private Slider ageSlider;
     private TextView ageValue;
     private TextInputEditText heightInput, weightInput, limitationsInput;
+    private TextInputEditText targetWeightInput, targetWeeksInput;
+    private CheckBox pregnancyCheck, conditionCheck, eatingHistoryCheck;
+    private String targetWeight = "", targetWeeks = "";
+    private boolean pregnancyOrNursing, medicalCondition, eatingDisorderHistory;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         editProfileOnly = getIntent().getBooleanExtra("editProfileOnly", false);
+        setupOnly = getIntent().getBooleanExtra(EXTRA_SETUP_ONLY, false);
+        generateOnly = getIntent().getBooleanExtra(EXTRA_GENERATE_ONLY, false);
         preferenceLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (result.getResultCode() == RESULT_OK && pendingProfile != null) {
                 startPlanGeneration(pendingProfile);
@@ -79,8 +92,36 @@ public class ProfileActivity extends AppCompatActivity {
                 else finish();
             }
         });
+        if (state != null && state.containsKey("profileValues")) {
+            String[] saved = state.getStringArray("profileValues");
+            System.arraycopy(saved, 0, values, 0, values.length);
+            step = state.getInt("step");
+            weightKg = state.getString("weight", "");
+            days = state.getInt("days");
+            minutes = state.getInt("minutes");
+            periodDays = state.getInt("period");
+            targetWeight=state.getString("targetWeight","");targetWeeks=state.getString("targetWeeks","");
+            pregnancyOrNursing=state.getBoolean("pregnancy");medicalCondition=state.getBoolean("condition");eatingDisorderHistory=state.getBoolean("eatingHistory");
+            if (state.getBoolean("awaitingPreferences")) {
+                try { pendingProfile = profile(); } catch (Exception ignored) { }
+            }
+        } else if (!generateOnly) loadProfile();
         renderStep();
-        loadProfile();
+        if (generateOnly) generateInitialPlan();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        saveCurrent();
+        state.putStringArray("profileValues", values.clone());
+        state.putInt("step", step);
+        state.putString("weight", weightKg);
+        state.putInt("days", days);
+        state.putInt("minutes", minutes);
+        state.putInt("period", periodDays);
+        state.putBoolean("awaitingPreferences", pendingProfile != null);
+        state.putString("targetWeight",targetWeight);state.putString("targetWeeks",targetWeeks);
+        state.putBoolean("pregnancy",pregnancyOrNursing);state.putBoolean("condition",medicalCondition);state.putBoolean("eatingHistory",eatingDisorderHistory);
     }
 
     private void buildShell() {
@@ -89,24 +130,17 @@ public class ProfileActivity extends AppCompatActivity {
         shell.setPadding(ActivityUi.dp(this, 22), ActivityUi.dp(this, 18), ActivityUi.dp(this, 22), ActivityUi.dp(this, 12));
         pageRoot = new FrameLayout(this);
         pageRoot.setBackgroundColor(ActivityUi.BG);
-        pageRoot.addView(shell, new FrameLayout.LayoutParams(-1, -1));
+        scroll = ActivityUi.pageScroll(this);
+        scroll.addView(shell);
+        pageRoot.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         generationPanel = ActivityUi.generationPanel(this);
         pageRoot.addView(generationPanel.getView(), new FrameLayout.LayoutParams(-1, -1));
-        setContentView(pageRoot);
+        ActivityUi.installPage(this, pageRoot);
 
         LinearLayout top = ActivityUi.row(this);
-        TextView back = ActivityUi.text(this, "‹", 34, false);
-        back.setTextColor(ActivityUi.TEXT);
-        back.setGravity(Gravity.CENTER);
-        top.addView(back, new LinearLayout.LayoutParams(ActivityUi.dp(this, 40), ActivityUi.dp(this, 42)));
-        back.setOnClickListener(v -> { if (step > 0) { saveCurrent(); step--; renderStep(); } else finish(); });
         stepCounter = ActivityUi.text(this, "", 13, true);
         stepCounter.setTextColor(ActivityUi.MUTED);
         top.addView(stepCounter, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView tag = ActivityUi.text(this, "FITNESS PROFILE", 10, true);
-        tag.setLetterSpacing(.1f);
-        tag.setTextColor(ActivityUi.MUTED);
-        top.addView(tag);
         shell.addView(top);
 
         progress = new LinearProgressIndicator(this);
@@ -127,11 +161,8 @@ public class ProfileActivity extends AppCompatActivity {
         sp.bottomMargin = ActivityUi.dp(this, 14);
         shell.addView(subtitle, sp);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(false);
         content = ActivityUi.column(this);
-        scroll.addView(content);
-        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        shell.addView(content);
 
         status = ActivityUi.text(this, "", 13, false);
         status.setTextColor(ActivityUi.MUTED);
@@ -139,26 +170,23 @@ public class ProfileActivity extends AppCompatActivity {
         LinearLayout nav = ActivityUi.row(this);
         backButton = ActivityUi.secondaryButton(this, nav, "Înapoi");
         nextButton = ActivityUi.button(this, nav, "Continuă");
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ActivityUi.dp(this, 54), 1);
-        bp.rightMargin = ActivityUi.dp(this, 8);
-        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, ActivityUi.dp(this, 54), 1);
-        np.leftMargin = ActivityUi.dp(this, 8);
-        nav.removeView(backButton);
-        nav.removeView(nextButton);
-        nav.addView(backButton, bp);
-        nav.addView(nextButton, np);
+        ActivityUi.arrangeActions(this, nav, backButton, nextButton);
         shell.addView(nav);
         backButton.setOnClickListener(v -> { if (step > 0) { saveCurrent(); step--; renderStep(); } else finish(); });
         nextButton.setOnClickListener(v -> advance());
     }
 
     private void renderStep() {
+        if (displayedStep != step) scroll.scrollTo(0, 0);
+        displayedStep = step;
         title.setText(STEP_TITLES[step]);
         subtitle.setText(STEP_SUBTITLES[step]);
         stepCounter.setText("PASUL " + (step + 1) + " DIN " + STEP_TITLES.length);
         progress.setProgressCompat((step + 1) * 100 / STEP_TITLES.length, true);
-        backButton.setVisibility(step == 0 ? View.INVISIBLE : View.VISIBLE);
-        nextButton.setText(step == STEP_TITLES.length - 1 ? (editProfileOnly ? "Salvează profilul" : "Generează planul") : "Continuă");
+        backButton.setVisibility(View.VISIBLE);
+        nextButton.setText(step == STEP_TITLES.length - 1
+                ? (editProfileOnly ? "Salvează profilul" : setupOnly ? "Continuă" : "Generează planul")
+                : "Continuă");
         content.removeAllViews();
         switch (step) {
             case 0 -> renderAge();
@@ -245,7 +273,12 @@ public class ProfileActivity extends AppCompatActivity {
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
             p.bottomMargin = ActivityUi.dp(this, 10);
             content.addView(card, p);
-            card.setOnClickListener(v -> { values[index] = option.value; status.setText(""); renderStep(); });
+            card.setOnClickListener(v -> {
+                values[index] = option.value;
+                if (index == 1 && "M".equals(option.value)) pregnancyOrNursing = false;
+                status.setText("");
+                renderStep();
+            });
         }
     }
 
@@ -287,7 +320,9 @@ public class ProfileActivity extends AppCompatActivity {
         value.setGravity(Gravity.CENTER);
         value.setTextColor(ActivityUi.ACCENT);
         MaterialButton plus = ActivityUi.secondaryButton(this, control, "+");
-        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(ActivityUi.dp(this, 58), ActivityUi.dp(this, 46));
+        minus.setPadding(0, 0, 0, 0);
+        plus.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(ActivityUi.dp(this, 52), -2);
         control.removeView(minus); control.removeView(plus);
         control.addView(minus, b);
         control.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
@@ -308,11 +343,31 @@ public class ProfileActivity extends AppCompatActivity {
 
     private void renderLimitations() {
         ActivityUi.section(this, content, "OPȚIONAL");
+        targetWeightInput = ActivityUi.field(this, content, "Greutate-țintă (kg)", "De exemplu, 70", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        targetWeightInput.setText(targetWeight);
+        targetWeeksInput = ActivityUi.field(this, content, "Termen (săptămâni)", "De exemplu, 12", InputType.TYPE_CLASS_NUMBER);
+        targetWeeksInput.setText(targetWeeks);
         limitationsInput = ActivityUi.field(this, content, "Alergii, accidentări sau alte limitări", "Ex.: alergie la arahide, durere de genunchi", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         limitationsInput.setMinLines(4);
         limitationsInput.setGravity(Gravity.TOP | Gravity.START);
         limitationsInput.setText(values[8]);
+        ActivityUi.section(this, content, "ÎNTREBĂRI DE SIGURANȚĂ ALIMENTARĂ");
+        pregnancyCheck = null;
+        if ("F".equals(values[1])) {
+            pregnancyCheck = safetyCheck("Sunt însărcinată sau alăptez", pregnancyOrNursing);
+        } else {
+            pregnancyOrNursing = false;
+        }
+        conditionCheck = safetyCheck("Am o afecțiune medicală diagnosticată", medicalCondition);
+        eatingHistoryCheck = safetyCheck("Am avut tulburări de alimentație", eatingDisorderHistory);
+        TextView safety = ActivityUi.text(this, "Dacă bifezi o opțiune, aplicația nu va genera un plan alimentar automat și îți va recomanda să discuți cu un specialist. Nu este sfat medical.", 13, false);
+        safety.setTextColor(ActivityUi.MUTED);content.addView(safety);
         addInfoCard("faw-heart", "Poți reveni oricând", "Profilul se poate actualiza înainte de generarea unui plan nou.");
+    }
+
+    private CheckBox safetyCheck(String label, boolean checked) {
+        CheckBox box = new CheckBox(this);box.setText(label);box.setTextColor(ActivityUi.TEXT);box.setButtonTintList(android.content.res.ColorStateList.valueOf(ActivityUi.ACCENT));box.setChecked(checked);
+        content.addView(box);return box;
     }
 
     private void addInfoCard(String icon, String title, String detail) {
@@ -327,6 +382,7 @@ public class ProfileActivity extends AppCompatActivity {
         if (step == 0 && ageSlider != null) values[0] = String.valueOf(Math.round(ageSlider.getValue()));
         if (step == 2) { if (heightInput != null) values[2] = value(heightInput); if (weightInput != null) weightKg = value(weightInput); }
         if (step == 8 && limitationsInput != null) values[8] = value(limitationsInput);
+        if (step == 8) {if(targetWeightInput!=null)targetWeight=value(targetWeightInput);if(targetWeeksInput!=null)targetWeeks=value(targetWeeksInput);if(pregnancyCheck!=null)pregnancyOrNursing=pregnancyCheck.isChecked();if(conditionCheck!=null)medicalCondition=conditionCheck.isChecked();if(eatingHistoryCheck!=null)eatingDisorderHistory=eatingHistoryCheck.isChecked();}
     }
 
     private void advance() {
@@ -356,6 +412,10 @@ public class ProfileActivity extends AppCompatActivity {
         p.put("equipment", values[6]);
         p.put("diet", values[7]);
         p.put("limitations", values[8]);
+        p.put("allergies", values[8]);
+        if (!targetWeight.trim().isEmpty()) p.put("targetWeightKg", Double.parseDouble(targetWeight));
+        if (!targetWeeks.trim().isEmpty()) p.put("targetWeeks", Integer.parseInt(targetWeeks));
+        p.put("pregnancyOrNursing", "F".equals(values[1]) && pregnancyOrNursing);p.put("medicalCondition", medicalCondition);p.put("eatingDisorderHistory", eatingDisorderHistory);
         return p;
     }
 
@@ -389,10 +449,34 @@ public class ProfileActivity extends AppCompatActivity {
         nextButton.setEnabled(true);
         backButton.setEnabled(true);
         pendingProfile = profile;
-        status.setText("Alege întâi alimentele preferate; apoi construim planul complet.");
+        status.setText(setupOnly
+                ? "Alege preferințele alimentare; apoi generăm primul plan."
+                : "Alege întâi alimentele preferate; apoi construim planul complet.");
         Intent intent = new Intent(this, FoodPreferenceActivity.class);
         intent.putExtra(FoodPreferenceActivity.EXTRA_AFTER_PROFILE, true);
         preferenceLauncher.launch(intent);
+    }
+
+    private void generateInitialPlan() {
+        loading = true;
+        nextButton.setEnabled(false);
+        backButton.setEnabled(false);
+        generationPanel.show();
+        generationPanel.update(0, "Profilul", "Încărcăm profilul salvat pentru primul plan.");
+        io.execute(() -> {
+            try {
+                JSONObject saved = ApiClient.request(this, "/api/profile", "GET", null, true);
+                if (saved == null) throw new java.io.IOException("Profilul salvat nu este disponibil.");
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) startPlanGeneration(saved);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) finishGenerationWithError(
+                            e.getMessage() == null ? "Nu am putut încărca profilul." : e.getMessage());
+                });
+            }
+        });
     }
 
     private void startPlanGeneration(JSONObject profile) {
@@ -414,9 +498,14 @@ public class ProfileActivity extends AppCompatActivity {
                 backButton.setEnabled(true);
                 status.setTextColor(ActivityUi.ACCENT);
                 status.setText("Planul este gata.");
-                Intent i = new Intent(ProfileActivity.this, PlanActivity.class);
-                i.putExtra("plan", plan.toString());
-                startActivity(i);
+                if (setupOnly) {
+                    setResult(RESULT_OK);
+                    finish();
+                } else {
+                    Intent i = new Intent(ProfileActivity.this, PlanActivity.class);
+                    i.putExtra("plan", plan.toString());
+                    startActivity(i);
+                }
             }
 
             @Override public void onError(String message) {
@@ -428,6 +517,46 @@ public class ProfileActivity extends AppCompatActivity {
     private void finishGenerationWithError(String message) {
         loading = false;
         generationPanel.hide();
+        if (generateOnly) {
+            content.removeAllViews();
+            MaterialCardView card = ActivityUi.card(this);
+            LinearLayout panel = ActivityUi.column(this);
+            int padding = ActivityUi.dp(this, 20);
+            panel.setPadding(padding, padding, padding, padding);
+            panel.addView(ActivityUi.text(this, "Primul plan nu a fost generat", 21, true));
+            TextView detail = ActivityUi.text(this, message, 15, false);
+            detail.setTextColor(ActivityUi.MUTED);
+            detail.setPadding(0, ActivityUi.dp(this, 10), 0, ActivityUi.dp(this, 12));
+            panel.addView(detail);
+            ActivityUi.button(this, panel, "Reîncearcă").setOnClickListener(v -> generateInitialPlan());
+            ActivityUi.secondaryButton(this, panel, "Revizuiește profilul").setOnClickListener(v -> {
+                generateOnly = false;
+                nextButton.setEnabled(true);
+                backButton.setEnabled(true);
+                step = 0;
+                loadProfile();
+                renderStep();
+            });
+            card.addView(panel);
+            content.addView(card);
+            status.setTextColor(Color.rgb(248, 113, 113));
+            status.setText(message);
+            return;
+        }
+        if (message.toLowerCase(java.util.Locale.ROOT).contains("siguran")
+                || message.toLowerCase(java.util.Locale.ROOT).contains("tulbur")
+                || message.toLowerCase(java.util.Locale.ROOT).contains("ritmul ales")) {
+            content.removeAllViews();
+            MaterialCardView block = ActivityUi.card(this);
+            LinearLayout panel = ActivityUi.column(this);
+            panel.setPadding(ActivityUi.dp(this,20),ActivityUi.dp(this,20),ActivityUi.dp(this,20),ActivityUi.dp(this,20));
+            panel.addView(ActivityUi.text(this,"Planul alimentar este oprit pentru siguranța ta",21,true));
+            TextView detail=ActivityUi.text(this,message+"\n\nNu este sfat medical. Cere ajutorul unui medic sau dietetician înainte de a urma ținte alimentare.",15,false);
+            detail.setTextColor(ActivityUi.MUTED);detail.setPadding(0,ActivityUi.dp(this,10),0,ActivityUi.dp(this,12));panel.addView(detail);
+            ActivityUi.button(this,panel,"Revizuiește profilul").setOnClickListener(v->{step=8;renderStep();status.setText("");});
+            ActivityUi.secondaryButton(this,panel,"Înapoi la început").setOnClickListener(v->{step=0;renderStep();});
+            block.addView(panel);content.addView(block);
+        }
         status.setTextColor(Color.rgb(248, 113, 113));
         status.setText(message);
         nextButton.setEnabled(true);
@@ -444,6 +573,8 @@ public class ProfileActivity extends AppCompatActivity {
                     values[3] = p.optString("activity", ""); values[4] = p.optString("goal", "");
                     days = p.optInt("daysPerWeek", 3); minutes = p.optInt("minutesPerSession", 45);
                     values[6] = p.optString("equipment", ""); values[7] = p.optString("diet", "NONE"); values[8] = p.optString("limitations", "");
+                    targetWeight=p.isNull("targetWeightKg")?"":p.optString("targetWeightKg","");targetWeeks=p.isNull("targetWeeks")?"":p.optString("targetWeeks","");
+                    pregnancyOrNursing="F".equals(values[1]) && p.optBoolean("pregnancyOrNursing",false);medicalCondition=p.optBoolean("medicalCondition",false);eatingDisorderHistory=p.optBoolean("eatingDisorderHistory",false);
                     renderStep();
                 });
             } catch (Exception ignored) { }

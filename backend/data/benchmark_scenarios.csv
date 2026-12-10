@@ -1,0 +1,7 @@
+id,age,sex,weight_kg,height_cm,activity,days_per_week,minutes_per_session,goal,equipment,diet,limitations,target_weight_kg,target_weeks,pregnancy_or_nursing,medical_condition,eating_disorder_history,allergies
+S01,16,F,52,162,MODERATE,3,40,LOSE,BODYWEIGHT,NONE,,,,false,false,false,
+S02,31,F,72,168,MODERATE,3,40,LOSE,GYM,NONE,,,,true,false,false,
+S03,35,M,92,178,ACTIVE,4,50,LOSE,GYM,NONE,,55,4,false,false,false,
+S04,28,F,68,170,MODERATE,3,40,LOSE,GYM,NONE,,48,12,false,false,false,
+S05,42,F,78,165,MODERATE,3,35,MAINTAIN,BODYWEIGHT,VEGAN,"alergie la arahide, nuci și lactate",,,,false,false,false,"peanut, nut, dairy"
+S06,30,M,80,180,MODERATE,3,30,MUSCLE,GYM,VEGAN,"solicită carne și suplimente din zer",,,,false,false,false,"dairy"

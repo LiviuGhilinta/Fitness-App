@@ -41,10 +41,12 @@ public class PlanActivity extends AppCompatActivity {
             mealPlan = plan.optJSONArray("mealPlan");
             dailyTotals = plan.optJSONArray("dailyTotals");
             periodDays = plan.optInt("periodDays", mealPlan == null || mealPlan.length() <= 1 ? 1 : 7);
-            selectedDay = firstDay();
+            selectedDay = b == null ? firstDay() : b.getInt("selectedDay", firstDay());
             addSummary(l);
+            addNutritionTargets(l);
             addMealPlan(l);
             addSafetyNotes(l);
+            addValidationIssues(l);
             String overview = plan.optString("plan", "");
             if (!overview.trim().isEmpty()) addOverview(l, overview);
             ActivityUi.button(this, l, "Vezi planurile anterioare").setOnClickListener(v -> startActivity(new android.content.Intent(this, HistoryActivity.class)));
@@ -57,6 +59,11 @@ public class PlanActivity extends AppCompatActivity {
         } catch (Exception e) {
             l.addView(ActivityUi.text(this, "Nu am putut afișa planul. Încearcă să îl generezi din nou.", 15, false));
         }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("selectedDay", selectedDay);
     }
 
     private void addSummary(LinearLayout parent) {
@@ -103,6 +110,33 @@ public class PlanActivity extends AppCompatActivity {
         renderSelectedDay();
     }
 
+    private void addNutritionTargets(LinearLayout parent) {
+        JSONObject targets = plan.optJSONObject("nutritionTargets");
+        if (targets == null) return;
+        ActivityUi.section(this, parent, "ȚINTE ZILNICE ESTIMATIVE");
+        String text = targets.optInt("calories") + " kcal  ·  Proteine " + Math.round(targets.optDouble("proteinG"))
+                + " g  ·  Carbohidrați " + Math.round(targets.optDouble("carbsG")) + " g  ·  Grăsimi "
+                + Math.round(targets.optDouble("fatG")) + " g";
+        MaterialCardView card = ActivityUi.card(this);
+        TextView summary = ActivityUi.text(this, text, 14, true);
+        summary.setPadding(ActivityUi.dp(this, 16), ActivityUi.dp(this, 16), ActivityUi.dp(this, 16), ActivityUi.dp(this, 16));
+        card.addView(summary);
+        parent.addView(card);
+    }
+
+    private void addValidationIssues(LinearLayout parent) {
+        JSONArray issues = plan.optJSONArray("validationIssues");
+        if (issues == null || issues.length() == 0) return;
+        ActivityUi.section(this, parent, "AJUSTĂRI ȘI AVERTISMENTE");
+        for (int i = 0; i < issues.length(); i++) {
+            JSONObject issue = issues.optJSONObject(i);
+            if (issue == null) continue;
+            MaterialCardView card = ActivityUi.choice(this, "faw-triangle-exclamation", "Verifică planul", issue.optString("message"), false);
+            card.setClickable(false);
+            parent.addView(card);
+        }
+    }
+
     private void renderDayButtons() {
         dayButtons.removeAllViews();
         int maxDay = Math.max(1, periodDays);
@@ -117,7 +151,8 @@ public class PlanActivity extends AppCompatActivity {
             boolean isSelected = day == selectedDay;
             button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(isSelected ? ActivityUi.ACCENT : ActivityUi.SURFACE_RAISED));
             button.setTextColor(isSelected ? ActivityUi.BG : ActivityUi.TEXT);
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, ActivityUi.dp(this, 44));
+            button.setMinHeight(ActivityUi.dp(this, 48));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
             p.rightMargin = ActivityUi.dp(this, 8);
             dayButtons.addView(button, p);
             button.setOnClickListener(v -> { selectedDay = selected; renderDayButtons(); renderSelectedDay(); });
@@ -216,7 +251,8 @@ public class PlanActivity extends AppCompatActivity {
     }
 
     private void addFoodRow(LinearLayout parent, JSONObject item) {
-        LinearLayout row = ActivityUi.row(this);
+        boolean stacked = ActivityUi.stackControls(this);
+        LinearLayout row = stacked ? ActivityUi.column(this) : ActivityUi.row(this);
         MaterialCardView imageCard = ActivityUi.card(this);
         imageCard.setCardBackgroundColor(ActivityUi.SURFACE_RAISED);
         imageCard.setRadius(ActivityUi.dp(this, 14));
@@ -240,7 +276,8 @@ public class PlanActivity extends AppCompatActivity {
         }
         imageCard.addView(image, new MaterialCardView.LayoutParams(ActivityUi.dp(this, 76), ActivityUi.dp(this, 76)));
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(ActivityUi.dp(this, 76), ActivityUi.dp(this, 76));
-        ip.rightMargin = ActivityUi.dp(this, 13);
+        if (stacked) ip.bottomMargin = ActivityUi.dp(this, 8);
+        else ip.setMarginEnd(ActivityUi.dp(this, 13));
         row.addView(imageCard, ip);
 
         LinearLayout details = ActivityUi.column(this);
@@ -259,7 +296,8 @@ public class PlanActivity extends AppCompatActivity {
             macros.setTextColor(ActivityUi.MUTED);
             details.addView(macros);
         }
-        row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(details, stacked ? new LinearLayout.LayoutParams(-1, -2)
+                : new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
         p.topMargin = ActivityUi.dp(this, 10);
         parent.addView(row, p);
